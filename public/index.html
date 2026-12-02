@@ -1363,35 +1363,56 @@ async function toggleRec() {
 async function startCaptions() {
   if (!$('#capOn')?.checked) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const recording = rec, live = $('#live');
+  const isRecording = () => rec === recording && recording?.state === 'recording' && live.isConnected;
+  const unavailable = '這個瀏覽器無法在本機辨識這個語言，所以不顯示即時字幕（不會改用雲端）。錄音仍在進行。';
   const lang = current.lang === 'auto' ? navigator.language : current.lang;
   const opts = { langs: [lang], processLocally: true };
   let status = 'unavailable';
-  try { if (SR?.available) status = await SR.available(opts); } catch {}
-  if (status === 'downloadable' || status === 'downloading') {
-    $('#live').innerHTML = '<i>正在下載本機語言包，完成後開始顯示字幕…</i>';
-    status = await SR.install(opts).catch(() => false) ? 'available' : 'unavailable';
-  }
-  if (status !== 'available') return $('#live').innerHTML = '<i>這個瀏覽器無法在本機辨識這個語言，所以不顯示即時字幕（不會改用雲端）。錄音仍會正常轉錄。</i>';
-  if (rec?.state !== 'recording') return; // stopped while the language pack downloaded
-  $('#live').innerHTML = '<i>本機辨識中…（僅供預覽）</i>';
+  try {
+    status = await SR?.available?.(opts);
+    if (!isRecording()) return;
+    if (status === 'downloadable' || status === 'downloading') {
+      live.textContent = '正在下載本機語言包，完成後開始顯示字幕…';
+      status = await SR.install(opts) ? 'available' : 'unavailable';
+    }
+  } catch { status = 'unavailable'; }
+  if (!isRecording()) return;
+  if (status !== 'available') { live.textContent = unavailable; return; }
+  live.textContent = '等待瀏覽器啟動本機辨識…';
   let finalText = '';
-  recog = new SR();
-  recog.processLocally = true;
-  recog.lang = lang;
-  recog.continuous = true;
-  recog.interimResults = true;
-  recog.onresult = e => {
+  const recognition = recog = new SR();
+  const isActive = () => isRecording() && recog === recognition;
+  const fail = error => {
+    if (!isActive()) return;
+    recog = null;
+    live.textContent = error === 'language-not-supported' ? unavailable
+      : '本機辨識失敗，已停止即時字幕（不會改用雲端）。錄音仍在進行。';
+  };
+  const start = () => {
+    try { recognition.start(); } catch { fail(); }
+  };
+  recognition.processLocally = true;
+  recognition.lang = lang;
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.onstart = () => {
+    if (isActive() && !finalText) live.textContent = '本機辨識中…（僅供預覽）';
+  };
+  recognition.onerror = ({ error }) => { if (error !== 'no-speech') fail(error); };
+  recognition.onresult = e => {
+    if (!isActive()) return;
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       if (e.results[i].isFinal) finalText += e.results[i][0].transcript + '\n';
       else interim += e.results[i][0].transcript;
     }
-    $('#live').innerHTML = esc(finalText) + `<i>${esc(interim)}</i>`;
-    $('#live').scrollTop = $('#live').scrollHeight;
+    live.innerHTML = esc(finalText) + `<i>${esc(interim)}</i>`;
+    live.scrollTop = live.scrollHeight;
   };
   // Chrome ends recognition after silence; restart while still recording.
-  recog.onend = () => { if (rec?.state === 'recording' && recog) recog.start(); };
-  recog.start();
+  recognition.onend = () => { if (isActive()) start(); };
+  start();
 }
 
 // ---- 會議頁 ----

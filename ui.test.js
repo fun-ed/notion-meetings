@@ -81,6 +81,62 @@ test('live captions appear when recording starts and survive renders until it st
   dom.window.close();
 });
 
+test('live captions wait for native start and stop retrying after a language error', async t => {
+  const { dom, context, run, set } = fullUiContext();
+  t.after(() => dom.window.close());
+  const meeting = meetingFixture();
+  const live = () => dom.window.document.querySelector('#live').textContent;
+  let recognition, starts = 0;
+  dom.window.SpeechRecognition = class {
+    static async available({ processLocally }) {
+      assert.equal(processLocally, true);
+      return 'available';
+    }
+    constructor() { recognition = this; }
+    start() { starts++; }
+  };
+  set({ current: meeting, me: { id: 'user-1', role: 'member' } });
+  dom.window.localStorage.setItem('captions', '1');
+  run("rec = { state: 'recording' }; render(current)");
+  await context.startCaptions();
+  assert.match(live(), /等待瀏覽器啟動/);
+  assert.equal(recognition.processLocally, true);
+  recognition.onstart();
+  assert.match(live(), /本機辨識中/);
+  recognition.onerror({ error: 'no-speech' });
+  recognition.onend();
+  assert.equal(starts, 2);
+  recognition.onerror({ error: 'language-not-supported' });
+  recognition.onend();
+  recognition.onstart();
+  assert.match(live(), /無法在本機辨識這個語言.*錄音仍在進行/);
+  assert.equal(starts, 2);
+  assert.equal(run('rec.state'), 'recording');
+});
+
+test('live caption setup completing after stop cannot start recognition or replace the next recording status', async t => {
+  const { dom, context, run, set } = fullUiContext();
+  t.after(() => dom.window.close());
+  const meeting = meetingFixture();
+  let finishInstall;
+  dom.window.SpeechRecognition = class {
+    static async available() { return 'downloadable'; }
+    static install() { return new Promise(resolve => { finishInstall = resolve; }); }
+    constructor() { assert.fail('stopped recording must not start recognition'); }
+  };
+  set({ current: meeting, me: { id: 'user-1', role: 'member' } });
+  dom.window.localStorage.setItem('captions', '1');
+  run("rec = { state: 'recording' }; render(current)");
+  const setup = context.startCaptions();
+  await flushUi();
+  run("rec.state = 'inactive'; render(current); rec = { state: 'recording' }; render(current)");
+  const live = dom.window.document.querySelector('#live');
+  live.textContent = '下一段的狀態';
+  finishInstall(false);
+  await setup;
+  assert.equal(live.textContent, '下一段的狀態');
+});
+
 test('UI scripts parse and full Markdown renders with safe links and literal HTML', () => {
   for (const source of scripts) new vm.Script(source);
   const context = markdownContext(), box = context.document.createElement('div');
