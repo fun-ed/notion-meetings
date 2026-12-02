@@ -59,6 +59,28 @@ const apiResponse = (body, status = 200) => ({
 });
 const flushUi = () => new Promise(resolve => setImmediate(resolve));
 
+test('live captions appear when recording starts and survive renders until it stops', () => {
+  const { dom, context, run, set } = fullUiContext();
+  const meeting = meetingFixture();
+  const live = () => dom.window.document.querySelector('#live');
+  set({ current: meeting, me: { id: 'user-1', role: 'member' } });
+  context.render(meeting);
+  assert.equal(live().hidden, true);
+
+  run("rec = { state: 'recording' }; render(current)");
+  assert.equal(live().hidden, false);
+  const recordingLive = live();
+  recordingLive.textContent = '合成字幕';
+  context.render(meeting);
+  assert.equal(live(), recordingLive);
+  assert.equal(live().textContent, '合成字幕');
+
+  run("rec.state = 'inactive'; render(current)");
+  assert.equal(live().hidden, true);
+  assert.equal(live().textContent, '');
+  dom.window.close();
+});
+
 test('UI scripts parse and full Markdown renders with safe links and literal HTML', () => {
   for (const source of scripts) new vm.Script(source);
   const context = markdownContext(), box = context.document.createElement('div');

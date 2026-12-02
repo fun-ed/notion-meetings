@@ -1940,7 +1940,7 @@ function render(m) {
     ${rank(m.perm) >= rank('comment') ? `<textarea id="cmt" data-keep aria-label="留言" placeholder="留言…"></textarea>
       <div class="row"><button data-keep onclick="addComment()">送出留言</button>
       <label class="muted"><input type="checkbox" id="cmtseg" data-keep> 附上目前播放到的逐字稿段落</label></div>` : ''}`);
-  if (keepLive && $('#live')) $('#live').replaceWith(keepLive);
+  if (keepLive && !keepLive.hidden && $('#live')) $('#live').replaceWith(keepLive);
   if (focusTitle) { focusTitle = false; $('#mtitle')?.select(); }
   else if (refocus) {
     const el = document.querySelector(`main [aria-label="${CSS.escape(refocus)}"]`);
