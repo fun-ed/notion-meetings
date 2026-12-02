@@ -39,6 +39,7 @@
   button:disabled { opacity:.5; cursor:default; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button.primary:hover { background:#0b6ec5; }
+  #recBtn.primary:not(:hover) { background:#1669ba; border-color:#1669ba; }
   button.rec { background:var(--red); border-color:var(--red); color:#fff; }
   button.ghost { border-color:transparent; color:var(--muted); }
   select { border:1px solid var(--line); border-radius:8px; padding:4px 8px; }
@@ -301,6 +302,7 @@
     .seg { grid-template-columns:44px minmax(0, 1fr); }
     .seg > span { grid-column:1 / -1; }
     .page { padding:20px 16px 80px; } .prop { grid-template-columns:96px minmax(0, 1fr); }
+    .prop select { max-width:100%; }
     h1 { font-size:28px; } .icon { font-size:48px; }
     .seg { gap:4px 10px; padding:10px; }
     .range-pick { margin-left:0; } .speakers { grid-template-columns:minmax(0, 1fr); }
