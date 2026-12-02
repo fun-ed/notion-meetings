@@ -1873,7 +1873,7 @@ function render(m) {
       ${m.segments.map((s, i) => { const text = showRaw ? s.raw ?? s.text : tidyView ? tidy(s.text) : s.text;
         const boundary = i === 0 || s.sectionId !== m.segments[i - 1].sectionId;
         const sectionId = s.sectionId ?? 'legacy', sectionIndex = m.sections.findIndex(section => section.id === sectionId);
-        return `${boundary ? `<h3 class="section-heading"><span>${esc(m.sections[sectionIndex]?.title ?? m.originalName)}</span><button data-keep aria-label="複製 Section ${sectionIndex + 1} 逐字稿" onclick="copyContent('transcript', '${sectionId}')">複製這段</button></h3>` : ''}<div class="seg${text ? '' : ' filler'}" id="seg-${i + 1}"><time onclick="seek(${i + 1})">${fmt(s.start)}</time>
+        return `${boundary ? `<h3 class="section-heading"><span>${esc(m.sections[sectionIndex]?.title ?? m.originalName)}</span><button data-keep aria-label="複製 Section ${sectionIndex + 1} 逐字稿" onclick="copyContent('transcript', '${sectionId}')">複製這段</button></h3>` : ''}<div class="seg${text ? '' : ' filler'}" id="seg-${i + 1}" tabindex="-1"><time onclick="seek(${i + 1})">${fmt(s.start)}</time>
         <b style="color:${COLORS[s.speaker % COLORS.length]}" ${canEdit ? `class="pick" title="點一下改講者；選取中再點另一段可選範圍" onclick="pickSpeaker(${i}, event)"` : ''}>${esc(spk(m, s.speaker))}</b><span>${esc(text).replaceAll('【?】', '<mark title="辨識不確定，請對照錄音">【?】</mark>')}</span></div>`; }).join('')}`,
   };
   page(`<div class="crumb"><a href="#">會議紀錄</a> / ${esc(m.title)}<span id="save-status" class="muted save-status" role="status">${esc(saveState)}</span></div>
@@ -1952,7 +1952,7 @@ function render(m) {
         <details ${m.instructions ? 'open' : ''}><summary class="muted">自訂指示</summary>
           <textarea id="instr" placeholder="例如：列出所有提到的數字與截止日">${esc(m.instructions)}</textarea></details>
       </div>` : ''}
-      <div id="meeting-panel" role="tabpanel" aria-labelledby="meeting-tab-${tab}">${bodies[tab]}</div>
+      <div id="meeting-panel" role="tabpanel" aria-labelledby="meeting-tab-${tab}" tabindex="-1">${bodies[tab]}</div>
     </div>
     ${staleNote}${meetingActions(m)}
     <h2 class="h2">💬 留言</h2>
@@ -2171,10 +2171,10 @@ async function showSearch(q) {
     <p class="muted">多個關鍵字要全部符合；簡體、繁體都找得到。篩選：<code>tag:平台</code> <code>who:小美</code> <code>team:SPC</code> <code>leader:Ken</code> <code>group:ZTSA</code> <code>type:站立</code>
       <code>after:2026-10-01</code> <code>before:2026-10-31</code> <code>"完整片語"</code></p>
     <div>${allTags().map((t, i) => `<button class="tag ${tagColor(t)}" onclick="addFilter(${i})">${esc(t)}</button>`).join('')}</div>
-    <div id="results"></div>`);
+    <div id="results"><p id="search-count" class="muted" role="status"></p><div id="search-matches"></div></div>`);
   $('#q').focus();
   $('#q').setSelectionRange(q.length, q.length);
-  runSearch(q);
+  return runSearch(q);
 }
 
 function addFilter(i) {
@@ -2191,12 +2191,14 @@ function onSearch(q) {
 }
 
 async function runSearch(q) {
+  const matches = $('#search-matches');
   const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
-  if (q !== searchQ || !$('#results')) return; // a newer query or another page took over
+  if (q !== searchQ || !matches?.isConnected) return; // a newer query or another page took over
   const re = r.terms.length && new RegExp(r.terms.map(t => esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
   const hl = s => re ? esc(s).replace(re, '<mark>$&</mark>') : esc(s);
   const link = (id, h) => `#${id}${h.seg ? `:seg-${h.seg}` : h.field === 'notes' ? ':notes' : ''}`;
-  $('#results').innerHTML = `<p class="muted">${r.results.length} 場會議</p>` + r.results.map(m => `<div class="result">
+  $('#search-count').textContent = `${r.results.length} 場會議`;
+  matches.innerHTML = r.results.map(m => `<div class="result">
     <a class="r-title" href="#${m.id}">📄 ${hl(m.title)}</a> <span class="muted">${esc(whenLabel(m))}</span> ${tag(TYPES[m.template] ?? TYPES.auto)}${m.tags.map(tagLink).join('')}${m.teams.map(teamLink).join('')}
     ${m.hits.filter(h => h.field !== 'title').map(h => `<a class="hit" href="${link(m.id, h)}"><span class="hit-label">${h.label}${h.seg ? ` · ${fmt(h.at)} ${esc(h.speaker)}` : ''}</span>${hl(h.snippet)}</a>`).join('')}
     ${m.transcriptHits > 5 ? `<p class="muted">逐字稿另有 ${m.transcriptHits - 5} 處符合</p>` : ''}</div>`).join('');
@@ -2226,12 +2228,22 @@ async function route() {
     return;
   }
   const [id, sub] = h.split(':');
+  const fromSearch = $('#results');
   $('#main').scrollTop = 0;
   const r = h.startsWith('search') ? 'search' : ['new', 'actions', 'people', 'trash', 'me', 'admin'].includes(h) ? h : h ? '' : 'db';
   document.querySelectorAll('aside [data-r]').forEach(a => a.classList.toggle('on', a.dataset.r === r));
   const go = r === 'search' ? showSearch(decodeURIComponent(h.slice('search='.length)))
     : h === 'new' ? showNew() : h === 'actions' ? showActions() : h === 'trash' ? showTrash() : h === 'people' ? showPeople() : h === 'me' ? showMe() : h === 'admin' ? showAdmin()
-    : /^[0-9a-f-]{36}$/.test(id) ? openMeeting(id).then(() => sub?.startsWith('seg-') ? seek(+sub.slice(4)) : sub === 'notes' && setTab('notes'))
+    : /^[0-9a-f-]{36}$/.test(id) ? openMeeting(id).then(() => {
+      if (location.hash.slice(1) !== h) return;
+      const transcript = sub?.startsWith('seg-');
+      if (transcript) seek(+sub.slice(4));
+      else if (sub === 'notes') setTab('notes');
+      if (fromSearch) {
+        const segment = transcript ? document.getElementById(sub) : null;
+        (segment ?? $('#meeting-panel'))?.focus({ preventScroll: !!segment });
+      }
+    })
     : !h ? showDb() : null;
   Promise.resolve(go).catch(e => page(`<p class="err">${esc(e.message)}</p>`));
 }

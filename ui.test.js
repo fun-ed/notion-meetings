@@ -836,6 +836,33 @@ test('meeting tabs expose selected panels and support arrow-key navigation', () 
   assert.equal(dom.window.document.querySelectorAll('[role="tab"][tabindex="0"]').length, 1);
 });
 
+test('search updates a persistent status and focuses the destination notes panel', async t => {
+  const meeting = meetingFixture({ notes: 'Synthetic search match' });
+  const hit = { field: 'notes', label: '筆記', snippet: meeting.notes };
+  const { dom, context, run } = fullUiContext(async path => {
+    if (path === '/api/meetings') return apiResponse([]);
+    if (path === `/api/meetings/${meeting.id}`) return apiResponse(meeting);
+    assert.match(path, /^\/api\/search\?q=/);
+    return apiResponse({ terms: [], results: path.endsWith('q=match') ? [{ ...meeting, hits: [hit] }] : [] });
+  });
+  t.after(() => dom.window.close());
+  context.me = { id: 'editor', role: 'member' };
+  await context.showSearch('');
+  const doc = dom.window.document;
+  const status = doc.querySelector('#results [role="status"]');
+  assert.equal(status.textContent, '0 場會議');
+  await run("searchQ = 'match'; runSearch(searchQ)");
+  assert.equal(doc.querySelector('#results [role="status"]'), status);
+  assert.equal(status.textContent, '1 場會議');
+  const result = doc.querySelector('#results .hit');
+  dom.window.history.replaceState(null, '', result.getAttribute('href'));
+  await context.route();
+  await flushUi();
+  assert.equal(doc.activeElement.id, 'meeting-panel');
+  assert.equal(doc.activeElement.getAttribute('aria-labelledby'), 'meeting-tab-notes');
+  assert.equal(doc.activeElement.querySelector('textarea').value, meeting.notes);
+});
+
 test('pending todo order saves do not overwrite a different meeting or keep its controls locked', async () => {
   let release, writes = 0;
   const pending = new Promise(resolve => { release = resolve; });
