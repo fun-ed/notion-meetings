@@ -15,6 +15,8 @@ import * as ai from './ai.js';
 import { loadMarkdownRuntime } from './ui-assets.js';
 
 import { REVIEW_PROMPTS } from './review-prompts.js';
+import { validateFaithfulness } from './faithfulness.js';
+import { createTcpGlossaryAligner, loadTcpGlossary } from './tcp-glossary.js';
 import pkg from './package.json' with { type: 'json' };
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -182,6 +184,20 @@ async function save(m) {
   await fsp.writeFile(tmp, JSON.stringify(m, null, 2));
   await fsp.rename(tmp, f);
 }
+const runFolder = id => path.join(dir(id), 'runs');
+
+async function saveRun(id, run) {
+  const folder = runFolder(id);
+  await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
+  const file = path.join(folder, `${run.id}.json`);
+  const pending = `${file}.tmp`;
+  try {
+    await fsp.writeFile(pending, JSON.stringify(run), { mode: 0o600 });
+    await fsp.rename(pending, file);
+  } finally {
+    await fsp.rm(pending, { force: true });
+  }
+}
 // Writes to one meeting run one at a time: each reloads, merges and saves before the next starts, so background
 // processing and user edits never drop each other. A function patch computes its changes from the current meeting.
 const writeQueues = new Map();
@@ -265,11 +281,12 @@ function openrouterKey() {
 async function transcribe(m, log = []) {
   const key = openrouterKey();
   if (!key) throw new Error('OPENROUTER_API_KEY 未設定（也找不到 ~/.config/openrouter/key）');
-  const mp3 = path.join(dir(m.id), 'transcode.mp3');
-  // Normalize webm/mp4/mov uploads to small mono mp3; the original file stays as the attachment.
-  await promisify(execFile)('ffmpeg', ['-y', '-loglevel', 'error', '-i', path.join(dir(m.id), m.file), '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', mp3]);
-  const terms = mergeTerms(await termsFor(m), m.participants ?? []); // names help MAI spell people, and speaker hints find them
+  const mp3 = path.join(dir(m.id), `transcode-${randomUUID()}.mp3`);
   try {
+    // A benchmark and normal processing may transcode the same meeting concurrently.
+    await promisify(execFile)('ffmpeg', ['-y', '-loglevel', 'error', '-i', path.join(dir(m.id), m.file),
+      '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', mp3], { timeout: 120_000 });
+    const terms = mergeTerms(await termsFor(m), m.participants ?? []);
     return await requestTranscription(await fsp.readFile(mp3), m.lang, terms, log, m.id);
   } finally {
     await fsp.rm(mp3, { force: true });
@@ -279,6 +296,17 @@ async function transcribe(m, log = []) {
 const TRANSCRIBE_MODEL = 'microsoft/mai-transcribe-2.5';
 // The 200-phrase cap was measured on MAI-Transcribe 2 and is retained for 2.5.
 const MAX_TRANSCRIPTION_PHRASES = 200;
+function checkedTranscription(body) {
+  if (!Array.isArray(body?.segments) || body.segments.some(s => !s || typeof s.text !== 'string'
+    || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end < s.start
+    || (s.speaker != null && (!Number.isInteger(s.speaker) || s.speaker < 0)))) {
+    throw new Error('Invalid transcription segments');
+  }
+  return { ...parseTranscription(body), rawTranscript: {
+    language: body.language ?? null, text: typeof body.text === 'string' ? body.text : null,
+    segments: body.segments.map(({ start, end, speaker, text }) => ({ start, end, speaker: speaker ?? null, text })),
+  } };
+}
 export function transcriptionFailure(status) {
   return ({
     400: '供應商拒絕轉錄請求。這不是餘額不足的錯誤；請執行轉錄診斷，檢查音訊與術語選項。',
@@ -296,7 +324,7 @@ export async function requestTranscription(audio, lang, terms, log = [], meeting
   const started = Date.now(), phrases = terms.slice(0, MAX_TRANSCRIPTION_PHRASES);
   const omitted = terms.length - phrases.length;
   const entry = { kind: 'transcribe', provider: 'openrouter', model: TRANSCRIBE_MODEL, at: nowIso(),
-    audioBytes: audio.length, phraseCount: phrases.length, language: lang, zdr: true,
+    audioBytes: audio.length, phraseCount: phrases.length, language: lang, route: 'azure', zdr: true,
     ...(omitted > 0 && { omittedPhraseCount: omitted, warning: `轉錄術語上限 200，已送出前 200 個，略過 ${omitted} 個；後續校對清單不受此限制。` }) };
   console.info('[transcribe] start', JSON.stringify({ meetingId, ...entry }));
   let res;
@@ -304,14 +332,15 @@ export async function requestTranscription(audio, lang, terms, log = [], meeting
     res = await fetch('https://openrouter.ai/api/v1/audio/transcriptions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(10 * 60 * 1000),
+      signal: AbortSignal.timeout(10 * 60 * 1000), redirect: 'error',
       body: JSON.stringify({
         model: TRANSCRIBE_MODEL,
         input_audio: { data: audio.toString('base64'), format: 'mp3' },
         ...(lang !== 'auto' && { language: lang.split('-')[0] }),
         response_format: 'verbose_json',
         timestamp_granularities: ['segment'],
-        provider: { zdr: true, options: { azure: { diarization: { enabled: true }, ...(phrases.length && { phraseList: { phrases } }) } } },
+        provider: { only: ['azure'], allow_fallbacks: false, zdr: true,
+          options: { azure: { diarization: { enabled: true }, ...(phrases.length && { phraseList: { phrases } }) } } },
       }),
     });
     entry.httpStatus = res.status;
@@ -322,7 +351,7 @@ export async function requestTranscription(audio, lang, terms, log = [], meeting
       await res.body?.cancel();
       throw new Error(`OpenRouter ${res.status}: ${transcriptionFailure(res.status)}`);
     }
-    const t = parseTranscription(await res.json());
+    const t = checkedTranscription(await res.json());
     log.push({ ...entry, ms: Date.now() - started, audioSeconds: t.audioSeconds, costUsd: t.costUsd });
     console.info('[transcribe] done', JSON.stringify({ meetingId, ...log.at(-1) }));
     return t;
@@ -513,7 +542,7 @@ async function llm(system, content, opts = {}) {
       const anthropicKey = apiKey || process.env.ANTHROPIC_API_KEY?.trim();
       // Missing configured keys must not trigger the SDK's credential discovery (D-021).
       if (!anthropicKey && !process.env.ANTHROPIC_AUTH_TOKEN?.trim()) throw fail(400, `${model.label} 沒有設定 API key`);
-      const msg = await new Anthropic({ openTelemetry: false, defaultHeaders: { 'anthropic-version': '2023-06-01',
+      const msg = await new Anthropic({ maxRetries: 0, timeout: 600_000, openTelemetry: false, defaultHeaders: { 'anthropic-version': '2023-06-01',
         ...(anthropicKey && { 'x-api-key': anthropicKey, Authorization: null }) },
         ...(model.baseURL && { baseURL: model.baseURL }), ...(anthropicKey && { apiKey: anthropicKey }) }).beta.messages.stream({
         model: model.model,
@@ -633,6 +662,7 @@ async function summarize(m, log) {
         m.instructions && `額外指示：${m.instructions}`,
         `輸出語言：${m.outputLang || '與逐字稿主要語言相同'}`,
         '必須包含這些段落：## 摘要、## 重點、## 決策、## 待辦事項（格式：- [ ] 事項 — 負責人 [n]）。',
+        '摘要、重點與決策每個條目只寫一個可獨立查證的主張，並在該條目末尾列出直接支持它的 [n]。保留原話的範圍、否定和數字。只有明確採納的事項才列為決策，若無則只寫「無」。待辦期限寫在事項內，負責人欄只寫名字或「未指定」。分段支持事項、負責人或期限時，列出各自的 [n]。',
         m.notes && `<user_notes>\n${m.notes}\n</user_notes>`,
         m.sections.length > 1 && `錄音段落順序（優先於 user_notes 與額外指示，必須遵守）：${m.sections.map((s, i) => `\n${i + 1}. ${s.title}`).join('')}\n各段代表不同時段或會議，請分開整理，摘要依上列順序呈現各段內容，不要交叉合併。`,
         `參與者（指派待辦負責人時只用這些名字；逐字稿的講者標籤已由使用者校正）：\n${attendees(m).map(n => { const r = resolve(n);
@@ -640,6 +670,12 @@ async function summarize(m, log) {
         `<transcript>\n${transcriptText(m)}\n</transcript>`,
       ].filter(Boolean).join('\n\n'), { model, effort, log, kind: 'summary' });
   return { summary, summaryBy: { agent: agent?.name ?? '一般會議', model: model.label, effort, at: nowIso() } };
+}
+
+export async function summarizeWithValidation(meeting, log = []) {
+  const m = withDefaults(meeting);
+  const result = await summarize(m, log);
+  return { ...result, validation: validateFaithfulness(result.summary, m.segments, m.speakers) };
 }
 
 // ---- Learning loop (docs/plans/2026-10-21-learning-loop.md): team terms, script check, speaker hints, benchmark ----
@@ -675,12 +711,19 @@ const FOREIGN = /[ᄀ-ᇿ぀-ヺー-ヿ㄰-㆏가-힯]+/g; // kana minus the mid
 export const flagForeignScript = text => text.replace(FOREIGN, (run, at, all) => all.startsWith('【?】', at + run.length) ? run : `${run}【?】`);
 
 // Transcribe, then for Taiwan Chinese convert, correct terms and flag foreign script. Shared by processing and the benchmark.
-async function transcribeClean(m, log, onCorrecting = () => {}) {
-  const { language, segments } = await transcribe(m, log);
-  let segs = segments.map(s => ({ ...s, raw: s.text }));
-  // Convert only for Taiwan users: zh-TW picked, or Chinese auto-detected (zh-CN keeps Simplified).
-  if (m.lang === 'zh-TW' || (m.lang === 'auto' && /^zh/.test(language ?? ''))) {
-    segs = segs.map(s => ({ ...s, text: toTaiwan(s.text) }));
+async function transcribeClean(m, log, onCorrecting = () => {}, onStage = () => {}) {
+  const { language, segments, rawTranscript } = await transcribe(m, log);
+  await onStage('raw', rawTranscript.segments, { text: rawTranscript.text, language });
+  const convert = m.lang === 'zh-TW' || (m.lang === 'auto' && /^zh/.test(language ?? ''));
+  let segs = segments.map(s => ({ ...s, raw: s.text, text: convert ? toTaiwan(s.text) : s.text }));
+  await onStage('normalized', segs);
+  const tcp = await loadTcpGlossary(path.join(DATA, 'tcp-glossary.json'));
+  if (tcp.glossary.length && segs.length) {
+    const align = createTcpGlossaryAligner((await knowledge()).glossary, tcp.glossary);
+    segs = segs.map(s => ({ ...s, text: align(s.text).text }));
+    await onStage('tcpAligned', segs);
+  }
+  if (convert) {
     const terms = await termsFor(m);
     if (terms.length && segs.length) {
       await onCorrecting();
@@ -688,6 +731,7 @@ async function transcribeClean(m, log, onCorrecting = () => {}) {
     }
     segs = segs.map(s => ({ ...s, text: flagForeignScript(s.text) }));
   }
+  await onStage('corrected', segs);
   return { language, segments: segs };
 }
 
@@ -861,28 +905,47 @@ function mapSectionSpeakers(cur, sectionId, segments, sections) {
 
 async function processMeeting(id) {
   const log = []; // AI usage of this run, saved even when a later step fails
+  const run = { id: randomUUID(), schemaVersion: 1, startedAt: nowIso(), status: 'processing', sections: [], usage: log };
   try {
     let m = withDefaults(await load(id));
+    await saveRun(id, run);
     for (const section of m.sections.filter(s => !s.transcribed)) {
       m = withDefaults(await update(id, { status: 'transcribing', error: null }));
+      const stage = { sectionId: section.id, model: TRANSCRIBE_MODEL };
+      run.sections.push(stage);
       const { language, segments } = await transcribeClean({ ...m, file: section.file }, log,
-        () => update(id, { status: 'correcting' }));
+        () => update(id, { status: 'correcting' }), async (name, snapshot, metadata) => {
+          stage[name] = { at: nowIso(), segments: snapshot, ...metadata };
+          await saveRun(id, run);
+        });
       m = withDefaults(await update(id, cur => {
         const sections = sectionsOf(cur), target = sections.find(s => s.id === section.id);
         if (!target) throw fail(409, '錄音段落已變更');
         const mapped = mapSectionSpeakers(cur, section.id, segments, sections);
         return { language, sectionSpeakerMap: mapped.sectionSpeakerMap,
-          sections: sections.map(s => s.id === section.id ? { ...s, transcribed: true } : s),
+          sections: sections.map(s => s.id === section.id ? { ...s, transcribed: true, transcriptionRunId: run.id } : s),
           ...placeSectionSegments(cur, section.id, mapped.segments, sections), status: 'summarizing' };
       }));
     }
     m = withDefaults(await update(id, { status: 'summarizing', error: null }));
     // Speaker hints are optional: a failure there must not fail the meeting.
     const notesSnapshot = m.notes;
-    const [{ summary, summaryBy }, speakerHints] = await Promise.all([summarize(m, log), suggestSpeakers(m, log).catch(() => [])]);
-    await update(id, cur => ({ summary, summaryBy, speakerHints, actions: parseActions(summary, cur.actions), status: 'done',
-      summaryStale: cur.notes !== notesSnapshot }));
+    run.transcript = m.segments;
+    run.transcriptSources = m.sections.map(({ id, transcriptionRunId }) => ({ sectionId: id, runId: transcriptionRunId ?? null }));
+    run.speakers = m.speakers ?? {};
+    await saveRun(id, run);
+    const [result, speakerHints] = await Promise.all([summarizeWithValidation(m, log), suggestSpeakers(m, log).catch(() => [])]);
+    Object.assign(run, result, { status: 'done', finishedAt: nowIso() });
+    await saveRun(id, run);
+    const { summary, summaryBy, validation } = result;
+    await update(id, cur => ({ summary, summaryBy, validation, summaryRunId: run.id, speakerHints,
+      actions: parseActions(summary, cur.actions), status: 'done',
+      summaryStale: cur.notes !== notesSnapshot || JSON.stringify(cur.speakers ?? {}) !== JSON.stringify(run.speakers)
+        || JSON.stringify(withDefaults(cur).segments) !== JSON.stringify(run.transcript) }));
   } catch (e) {
+    run.status = 'error';
+    run.finishedAt = nowIso();
+    await saveRun(id, run).catch(() => {});
     await update(id, { status: 'error', error: String(e.message ?? e) }).catch(() => {});
     console.error('[meeting] failed', JSON.stringify({ meetingId: id, message: String(e.message ?? e) }));
   } finally {
@@ -948,7 +1011,7 @@ const db = auth.authStore(DATA);
 // The CSV directory merged with every user's self-maintained profile (D-013).
 const loadPeople = async () => auth.mergePeople((await loadDirectory()).people, (await db.read()).users);
 const view = async (m, user) => {
-  const v = enrich(withDefaults(m), resolver(await loadPeople())), { sectionSpeakerMap, ...publicV } = v;
+  const v = enrich(withDefaults(m), resolver(await loadPeople())), { sectionSpeakerMap, summaryRequests, ...publicV } = v;
   return { ...publicV, perm: auth.permOf(user, v), access: v.access ?? 'view' };
 };
 
@@ -1714,6 +1777,16 @@ async function route(req, res) {
     await update(id, { deletedAt: nowIso(), deletedBy: user.id });
     return send(res, 200, { ok: true });
   }
+  if (action === 'runs' && req.method === 'GET') {
+    need(perm === 'owner', 403, '只有擁有者能讀取處理歷史');
+    const runId = url.searchParams.get('id');
+    if (runId === null) {
+      const files = await fsp.readdir(runFolder(id)).catch(e => { if (e.code !== 'ENOENT') throw e; return []; });
+      return send(res, 200, { latest: m.summaryRunId ?? null, ids: files.map(f => f.slice(0, -5)).filter(id => UUID.test(id)) });
+    }
+    need(UUID.test(runId), 400, '處理紀錄 ID 格式錯誤');
+    return send(res, 200, JSON.parse(await fsp.readFile(path.join(runFolder(id), `${runId}.json`), 'utf8')));
+  }
   if (action === 'diagram' && req.method === 'POST') {
     const png = await generateMeetingDiagram(id, user, m, await readJson(req));
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -1856,18 +1929,30 @@ async function route(req, res) {
     const body = await readJson(req);
     if (!body || Array.isArray(body) || typeof body !== 'object') throw fail(400, '摘要設定格式錯誤');
     const { template = 'auto', instructions = '', outputLang = '', retranscribe = false, agentId } = body;
-    if (!TEMPLATES[template]) throw fail(400, 'template 不存在');
+    if (!Object.hasOwn(TEMPLATES, template)) throw fail(400, 'template 不存在');
+    const settings = { template, instructions: String(instructions), outputLang: String(outputLang), ...(agentId !== undefined && { agentId: cleanAgentId(agentId) }) };
+    const key = req.headers['idempotency-key'];
+    if (key !== undefined && !UUID.test(String(key))) throw fail(400, 'Idempotency-Key 必須是 UUID');
+    const requestId = key && `${user.id}:${key.toLowerCase()}`;
+    const digest = requestId && createHash('sha256').update(JSON.stringify([settings, retranscribe === true])).digest('hex');
+    let replay = false;
     const updated = await update(id, cur => {
+      const requests = cur.summaryRequests ?? {};
+      if (requestId && Object.hasOwn(requests, requestId)) {
+        need(requests[requestId] === digest, 409, '同一個 Idempotency-Key 已用於不同摘要設定');
+        replay = true;
+        return {};
+      }
       if (isBusy(cur)) throw fail(409, '處理中，請稍候');
       const sections = sectionsOf(cur);
       if (!sections.length) throw fail(400, '沒有錄音段落，無法摘要');
       const next = retranscribe === true ? sections.map(s => ({ ...s, transcribed: false })) : sections;
-      return { template, instructions: String(instructions), outputLang: String(outputLang), ...(agentId !== undefined && { agentId: cleanAgentId(agentId) }),
+      return { ...settings, ...(requestId && { summaryRequests: { ...requests, [requestId]: digest } }),
         sections: next, ...(retranscribe === true && { segments: [], language: null, speakerHints: [], summaryStale: !!cur.summary }),
         status: next.some(s => !s.transcribed) ? 'transcribing' : 'summarizing', error: null };
     });
-    processMeeting(id);
-    return send(res, 202, await view(updated, user));
+    if (!replay) processMeeting(id);
+    return send(res, replay && !isBusy(updated) ? 200 : 202, await view(updated, user));
   }
   send(res, 405, { error: 'method not allowed' });
 }

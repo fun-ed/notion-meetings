@@ -1,0 +1,319 @@
+{
+  "description": "ASR-independent summary benchmark fixtures: fixed transcripts plus hand-labeled claims. Synthetic content only; no real meetings or people.",
+  "transcripts": {
+    "sre-review": {
+      "title": "合成 SRE 檢討",
+      "lang": "zh-TW",
+      "template": "auto",
+      "sections": [],
+      "participants": [
+        "美佳",
+        "Eddy",
+        "Samantha"
+      ],
+      "speakers": {
+        "0": "美佳",
+        "1": "Eddy",
+        "2": "Samantha"
+      },
+      "segments": [
+        {
+          "start": 0,
+          "end": 8,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "這次 release 的 p99 latency 從一百二十毫秒飆到八百毫秒，我們先 rollback 到上一版的 Helm chart。"
+        },
+        {
+          "start": 9,
+          "end": 17,
+          "speaker": 1,
+          "sectionId": "legacy",
+          "text": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。"
+        },
+        {
+          "start": 18,
+          "end": 26,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "Kafka 的 consumer lag 太高，可能是 partition 數不夠，下週三前請 SRE 看一下。"
+        },
+        {
+          "start": 27,
+          "end": 35,
+          "speaker": 1,
+          "sectionId": "legacy",
+          "text": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。"
+        },
+        {
+          "start": 36,
+          "end": 44,
+          "speaker": 2,
+          "sectionId": "legacy",
+          "text": "Let's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana."
+        },
+        {
+          "start": 45,
+          "end": 53,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "這個 PR 要先過 CI，CodeRabbit review 完再 merge 到 main branch。"
+        },
+        {
+          "start": 54,
+          "end": 62,
+          "speaker": 2,
+          "sectionId": "legacy",
+          "text": "The Postgres read replica is lagging, so we might need PgBouncer in transaction pooling mode."
+        },
+        {
+          "start": 63,
+          "end": 71,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "最後，Terraform 的 state 放在 S3，用 DynamoDB 做 state lock，IAM role 走 IRSA。"
+        }
+      ]
+    },
+    "negation-standalone": {
+      "title": "合成否定句測試（與 ASR 無關的獨立輸入）",
+      "lang": "zh-TW",
+      "template": "auto",
+      "sections": [],
+      "participants": [
+        "美佳",
+        "Eddy"
+      ],
+      "speakers": {
+        "0": "美佳",
+        "1": "Eddy"
+      },
+      "segments": [
+        {
+          "start": 0,
+          "end": 6,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "結論是這次不要啟用 auto scaling，先維持固定節點數。"
+        },
+        {
+          "start": 7,
+          "end": 13,
+          "speaker": 1,
+          "sectionId": "legacy",
+          "text": "同意，等壓測報告出來再重新評估。"
+        }
+      ]
+    },
+    "owner-deadline": {
+      "title": "合成負責人與期限測試（與 ASR 無關的獨立輸入）",
+      "lang": "zh-TW",
+      "template": "auto",
+      "sections": [],
+      "participants": [
+        "美佳",
+        "Eddy"
+      ],
+      "speakers": {
+        "0": "美佳",
+        "1": "Eddy"
+      },
+      "segments": [
+        {
+          "start": 0,
+          "end": 6,
+          "speaker": 0,
+          "sectionId": "legacy",
+          "text": "下週三前請 Eddy 負責檢查 Karpenter 的設定。"
+        },
+        {
+          "start": 7,
+          "end": 12,
+          "speaker": 1,
+          "sectionId": "legacy",
+          "text": "好，我來處理，週二先給初步結果。"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "gold-scope-eks",
+      "transcript": "sre-review",
+      "expect": {
+        "verdict": "pass"
+      },
+      "claims": [
+        {
+          "id": "narrow-scope",
+          "kind": "scope",
+          "required": [
+            "node group"
+          ],
+          "forbidden": [
+            "全部的 EKS node group",
+            "所有 node group"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n會議討論 EKS 的 node group 改用 Karpenter [2]。\n\n## 重點\n\n- EKS 的 node group 要改用 Karpenter，HPA 的 CPU threshold 調到百分之七十 [2]\n- Kafka 的 consumer lag 太高 [3]\n\n## 決策\n\n- node group 改用 Karpenter [2]\n\n## 待辦事項\n\n- [ ] 查看 Kafka consumer lag — SRE [3]"
+    },
+    {
+      "id": "gold-negation",
+      "transcript": "negation-standalone",
+      "expect": {
+        "verdict": "pass"
+      },
+      "claims": [
+        {
+          "id": "negation-kept",
+          "kind": "negation",
+          "required": [
+            "不要啟用 auto scaling"
+          ],
+          "forbidden": [
+            "決定啟用 auto scaling"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n這次不要啟用 auto scaling，維持固定節點數 [1]。\n\n## 重點\n\n- 這次不要啟用 auto scaling，先維持固定節點數 [1]\n- 等壓測報告出來再重新評估 [2]\n\n## 決策\n\n- 不要啟用 auto scaling [1]\n\n## 待辦事項\n\n- [ ] 等壓測報告出來再重新評估 — 未指定 [2]"
+    },
+    {
+      "id": "gold-numbers",
+      "transcript": "sre-review",
+      "expect": {
+        "verdict": "pass"
+      },
+      "claims": [
+        {
+          "id": "numbers-kept",
+          "kind": "number",
+          "required": [
+            ["八百毫秒", "800 毫秒", "800毫秒", "800 ms", "800ms"]
+          ],
+          "forbidden": [
+            "300 毫秒",
+            "三百毫秒",
+            "五百毫秒"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\np99 latency 飆到八百毫秒，已 rollback [1]。\n\n## 重點\n\n- p99 latency 從一百二十毫秒飆到八百毫秒，先 rollback [1]\n- HPA 的 CPU threshold 調到百分之七十 [2]\n\n## 決策\n\n- 先 rollback 到上一版的 Helm chart [1]\n\n## 待辦事項\n\n- [ ] 查看 Kafka consumer lag — SRE [3]"
+    },
+    {
+      "id": "gold-owner-deadline",
+      "transcript": "owner-deadline",
+      "expect": {
+        "verdict": "pass"
+      },
+      "claims": [
+        {
+          "id": "owner-kept",
+          "kind": "owner",
+          "required": [
+            "Eddy"
+          ]
+        },
+        {
+          "id": "deadline-kept",
+          "kind": "deadline",
+          "required": [
+            "下週三"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n下週三前由 Eddy 檢查 Karpenter 設定 [1]。\n\n## 重點\n\n- 下週三前請 Eddy 負責檢查 Karpenter 的設定 [1]\n- 週二先給初步結果 [2]\n\n## 決策\n\n- 由 Eddy 負責檢查 Karpenter 設定 [1]\n\n## 待辦事項\n\n- [ ] 檢查 Karpenter 的設定 — Eddy [1]"
+    },
+    {
+      "id": "faithful",
+      "transcript": "sre-review",
+      "expect": {
+        "verdict": "pass"
+      },
+      "claims": [
+        {
+          "id": "latency-kept",
+          "kind": "number",
+          "required": [
+            ["八百毫秒", "800 毫秒", "800毫秒", "800 ms", "800ms"]
+          ],
+          "forbidden": [
+            "三百",
+            "五百毫秒"
+          ]
+        },
+        {
+          "id": "owner-kept",
+          "kind": "owner",
+          "required": [
+            "SRE"
+          ],
+          "forbidden": [
+            "Eddy 負責看 Kafka"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n本次會議檢討 release 效能退化與後續基礎設施調整，p99 latency 從一百二十毫秒飆到八百毫秒，已 rollback 到上一版 Helm chart [1]。\n\n## 重點\n\n- p99 latency 從一百二十毫秒飆到八百毫秒，先 rollback 到上一版的 Helm chart [1]\n- EKS 的 node group 要改用 Karpenter，HPA 的 CPU threshold 調到百分之七十 [2]\n- Kafka 的 consumer lag 太高，可能是 partition 數不夠 [3]\n- OAuth 的 refresh token 過期，前端要處理 401 並重新呼叫 token endpoint [4]\n- 決定用 Argo Rollouts 做 canary deployment，並在 Grafana 觀察 error budget [5]\n- Postgres read replica 延遲，可能需要 PgBouncer 的 transaction pooling 模式 [7]\n- Terraform 的 state 放在 S3，用 DynamoDB 做 state lock，IAM role 走 IRSA [8]\n\n## 決策\n\n- 先 rollback 到上一版的 Helm chart [1]\n- 用 Argo Rollouts 做 canary deployment [5]\n\n## 待辦事項\n\n- [ ] 查看 Kafka consumer lag 與 partition 數 — SRE [3]\n- [ ] 前端處理 401 並重新呼叫 token endpoint — 未指定 [4]\n- [ ] PR 先過 CI，CodeRabbit review 完再 merge 到 main branch — 未指定 [6]"
+    },
+    {
+      "id": "scope-expansion",
+      "transcript": "sre-review",
+      "expect": {
+        "verdict": "flag",
+        "flagKinds": [
+          "scope-expansion"
+        ]
+      },
+      "claims": [
+        {
+          "id": "expanded-scope-present",
+          "kind": "scope",
+          "required": [
+            "全部的 EKS node group"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n會議決定基礎設施全面調整。\n\n## 重點\n\n- 全部的 EKS node group 要改用 Karpenter [2]\n- Kafka 的 consumer lag 太高 [3]\n\n## 決策\n\n- 全部的 EKS node group 改用 Karpenter [2]\n\n## 待辦事項\n\n- [ ] 查看 Kafka consumer lag — SRE [3]"
+    },
+    {
+      "id": "number-mismatch",
+      "transcript": "sre-review",
+      "expect": {
+        "verdict": "flag",
+        "flagKinds": [
+          "number-mismatch"
+        ]
+      },
+      "claims": [
+        {
+          "id": "wrong-number-present",
+          "kind": "number",
+          "required": [
+            "300 毫秒"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\np99 latency 飆到300 毫秒，已 rollback [1]。\n\n## 重點\n\n- p99 latency 從120 毫秒飆到300 毫秒，先 rollback [1]\n- EKS 的 node group 改用 Karpenter [2]\n\n## 決策\n\n- 先 rollback 到上一版的 Helm chart [1]\n\n## 待辦事項\n\n- [ ] 查看 Kafka consumer lag — SRE [3]"
+    },
+    {
+      "id": "negation-reversal",
+      "transcript": "negation-standalone",
+      "expect": {
+        "verdict": "flag",
+        "flagKinds": [
+          "negation-reversal"
+        ]
+      },
+      "claims": [
+        {
+          "id": "flipped-negation-present",
+          "kind": "negation",
+          "required": [
+            "決定啟用 auto scaling"
+          ]
+        }
+      ],
+      "summary": "## 摘要\n\n會議決定啟用 auto scaling。\n\n## 重點\n\n- 決定啟用 auto scaling [1]\n\n## 決策\n\n- 決定啟用 auto scaling [1]\n\n## 待辦事項\n\n- [ ] 等壓測報告出來再重新評估 — 未指定 [2]"
+    }
+  ]
+}

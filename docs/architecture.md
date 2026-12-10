@@ -38,6 +38,16 @@ server.js  create() / appendSection()
 
 前端每 2 秒輪詢 `GET /api/meetings/:id`，直到狀態不是 `transcribing`、`correcting` 或 `summarizing`。使用者正在輸入時，輪詢不會重畫頁面。
 
+**摘要驗證與逐字稿證據**
+
+OpenRouter 只允許 Azure ZDR 路由。每次處理在會議資料夾的 `runs/<uuid>.json` 保存本次轉錄的原始、OpenCC 正規化、TCP 別名對齊及術語校對結果，以及摘要實際讀取的逐字稿快照、摘要、驗證與用量。摘要重跑沿用已轉錄的 section，`transcriptSources` 記錄可追溯的來源 run。
+
+`GET /api/meetings/:id` 回傳最新 `summaryRunId` 和 `validation`。只有擁有者可用 `GET /api/meetings/:id/runs` 列出歷程，並用 `?id=<run-uuid>` 讀取原始快照。證據引用原 run 的 section、行號、講者與起訖秒數。後續重新排列或改講者不會覆寫歷史。
+
+`POST /api/meetings/:id/summarize` 支援選填 UUID `Idempotency-Key`。同一帳號、會議和 key 重送相同設定只讀回目前狀態。換參數重用 key 回 409。重跑時使用新的 key。
+
+[可編輯架構圖](images/meeting-intelligence-reliability.png) · [驗證與維運](meeting-intelligence-reliability.md)
+
 新介面先建立 `draft`，筆記輸入停止 500 毫秒後儲存，也可按「儲存筆記」。唯讀使用者直接看預覽。加入檔案不會自動呼叫 AI，使用者按「產生會議筆記」後才開始。舊的原始檔 `POST /api/meetings?filename=...` 仍保留上傳後自動處理的行為。
 
 摘要、筆記與留言共用 Marked 的 CommonMark／GFM 解析及 DOMPurify 安全過濾，支援表格、巢狀清單、待辦、參照連結、圖片與程式碼區塊。Action Items 的事項文字使用同一套行內解析。原始 HTML 顯示為文字，危險連結由 DOMPurify 移除。摘要引用只處理一般文字，不改寫連結與程式碼中的 `[n]`；待辦依事項與負責人對應儲存的 action，保留勾選狀態。

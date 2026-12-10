@@ -1,0 +1,4 @@
+# private ASR recordings, manifests and cached provider responses — never committed
+real/
+eval-bench-data/
+*.cache.json

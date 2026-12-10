@@ -639,6 +639,10 @@ test('transcription diagnostics: actionable errors, safe logs, real request opti
       const body = JSON.parse(opts.body);
       assert.equal(body.model, 'microsoft/mai-transcribe-2.5');
       assert.equal(body.provider.zdr, true);
+      assert.deepEqual(body.provider.only, ['azure']);
+      assert.equal(body.provider.allow_fallbacks, false);
+      assert.equal(opts.redirect, 'error');
+      assert.ok(opts.signal instanceof AbortSignal);
       assert.equal(body.provider.options.azure.diarization.enabled, true);
       assert.deepEqual(body.provider.options.azure.phraseList.phrases, ['private-term']);
       assert.equal(body.language, 'zh');
@@ -656,6 +660,19 @@ test('transcription diagnostics: actionable errors, safe logs, real request opti
     globalThis.fetch = async () => { throw new Error('sk-private-test-key PRIVATE_AUDIO'); };
     await assert.rejects(requestTranscription(Buffer.from('PRIVATE_AUDIO'), 'auto', [], log), /連線中斷、逾時或回應格式錯誤/);
     assert.equal(log.length, 3, 'failed network requests also record usage');
+    let attempted = 0;
+    globalThis.fetch = async () => {
+      attempted++;
+      return new Response(JSON.stringify({ segments: [{ start: 8, end: 1, text: 'invalid timing' }] }));
+    };
+    await assert.rejects(requestTranscription(Buffer.from('PRIVATE_AUDIO'), 'auto', [], log), /回應格式錯誤/);
+    assert.equal(attempted, 1, 'a malformed billable response is never retried automatically');
+    for (const status of [429, 503]) {
+      attempted = 0;
+      globalThis.fetch = async () => { attempted++; return new Response(null, { status }); };
+      await assert.rejects(requestTranscription(Buffer.from('PRIVATE_AUDIO'), 'auto', [], log), new RegExp(`OpenRouter ${status}`));
+      assert.equal(attempted, 1, 'a rejected Azure request is never sent to a fallback');
+    }
     assert.doesNotMatch(output.join('\n') + JSON.stringify(log), /sk-private-test-key|private-term|PRIVATE_AUDIO|private content/);
     for (const [status, text] of [[401, '金鑰無效'], [402, '額度不足'], [413, '太大'], [429, '限流'], [503, '暫時異常']]) {
       assert.ok(transcriptionFailure(status).includes(text));
@@ -904,12 +921,17 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
   process.env.OPENAI_BASE_URL = 'http://section-test/v1';
   process.env.OPENAI_API_KEY = 'fake-section-key';
   process.env.OPENROUTER_API_KEY = 'fake-transcription-key';
+  const knowledgeFixture = path.join(process.env.DATA_DIR, 'knowledge.json');
+  const tcpFixture = path.join(process.env.DATA_DIR, 'tcp-glossary.json');
+  const previousKnowledge = fs.existsSync(knowledgeFixture) ? fs.readFileSync(knowledgeFixture) : null;
+  fs.writeFileSync(knowledgeFixture, JSON.stringify({ glossary: [{ term: 'Synthetic Node', aliases: ['synthetic-node'] }] }));
+  fs.writeFileSync(tcpFixture, JSON.stringify({ glossary: [{ term: 'synthetic-node' }, { term: 'unapproved-candidate' }] }));
   globalThis.fetch = async (url, options) => {
     const target = String(url);
     if (target.startsWith('http://127.0.0.1:')) return originalFetch(url, options);
     if (target === 'https://openrouter.ai/api/v1/audio/transcriptions') {
       transcribeCalls++;
-      return new Response(JSON.stringify({ language: 'en', duration: 1, segments: [{ start: 0, end: 1, speaker: 0, text: `pending ${transcribeCalls}` }] }),
+      return new Response(JSON.stringify({ language: 'en', duration: 1, segments: [{ start: 0, end: 1, speaker: 0, text: `pending ${transcribeCalls} synthetic-node` }] }),
         { headers: { 'Content-Type': 'application/json' } });
     }
     if (target === 'http://section-test/v1/chat/completions') {
@@ -927,7 +949,10 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
     throw new Error(`unexpected external request: ${target}`);
   };
   try {
-    const start = await admin(`${base}/${draft.id}/summarize`, json('POST', {}));
+    const summarizeUrl = `${base}/${draft.id}/summarize`;
+    const key = '28e1e3cc-44b1-4255-a716-2ef953891474';
+    const keyed = body => ({ ...json('POST', body), headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key } });
+    const start = await admin(summarizeUrl, keyed({}));
     assert.equal(start.status, 202, 'summary reserves processing before it starts');
     const started = await Promise.race([summaryStarted.then(() => true), pause(5000).then(() => false)]);
     assert.equal(started, true, `summary model was not reached; meeting=${JSON.stringify(await (await admin(`${base}/${draft.id}`)).json())}`);
@@ -944,6 +969,8 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
     assert.match(capturedPrompt, /必須包含這些段落：## 摘要、## 重點、## 決策、## 待辦事項/);
 
     assert.equal((await admin(`${base}/${draft.id}/summarize`, json('POST', {}))).status, 409, 'a second summary cannot reserve an already busy meeting');
+    assert.equal((await admin(summarizeUrl, keyed({}))).status, 202, 'same key replays the reservation while busy');
+    assert.equal((await admin(summarizeUrl, keyed({ retranscribe: true }))).status, 409, 'same key cannot change settings');
     assert.equal((await admin(`${base}/${draft.id}`, json('PATCH', { lang: 'zh-TW' }))).status, 409);
     assert.equal((await admin(`${base}/${draft.id}`, json('PATCH', { sections: [{ id: pendingId, title: 'Pending B' }, { id: existingId, title: 'Existing A' }] }))).status, 409);
     assert.equal((await appendMedia(draft.id, 'busy.wav', 'Busy', Buffer.from('busy'))).status, 409);
@@ -956,6 +983,29 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
     assert.equal(done.notes, 'Edited while summary was waiting.');
     assert.equal(transcribeCalls, 1, 'the already transcribed section was reused');
     assert.equal(summaryCalls, 1);
+    assert.equal((await admin(summarizeUrl, keyed({}))).status, 200, 'a completed keyed request cannot start a second job');
+    assert.equal(summaryCalls, 1);
+    assert.ok(done.summaryRunId);
+    const runUrl = `${base}/${draft.id}/runs`;
+    const listed = await (await admin(runUrl)).json();
+    assert.equal((await client()(runUrl)).status, 401);
+    const viewer = client();
+    assert.equal((await viewer(`${api}/auth/login`, json('POST', { username: 'mei', password: 'password2' }))).status, 200);
+    assert.equal((await viewer(runUrl)).status, 403);
+    const archivedFile = path.join(path.dirname(localMeetingFile(draft.id)), 'runs', `${listed.latest}.json`);
+    assert.equal(fs.statSync(archivedFile).mode & 0o777, 0o600);
+    assert.equal(listed.latest, done.summaryRunId);
+    const archived = await (await admin(`${runUrl}?id=${listed.latest}`)).json();
+    assert.equal(archived.status, 'done');
+    assert.equal(archived.summary, done.summary);
+    assert.deepEqual(archived.validation, done.validation);
+    assert.equal(archived.sections[0].raw.segments[0].text, 'pending 1 synthetic-node');
+    assert.equal(archived.sections[0].normalized.segments[0].text, 'pending 1 synthetic-node');
+    assert.equal(archived.sections[0].tcpAligned.segments[0].text, 'pending 1 Synthetic Node');
+    assert.equal(archived.sections[0].corrected.segments[0].text, 'pending 1 Synthetic Node');
+    assert.doesNotMatch(capturedPrompt, /unapproved-candidate/);
+    assert.deepEqual(archived.transcript.map(s => s.sectionId), [pendingId, existingId]);
+    assert.equal((await admin(`${runUrl}?id=not-a-uuid`)).status, 400);
 
     const again = await admin(`${base}/${draft.id}/summarize`, json('POST', {}));
     assert.equal(again.status, 202);
@@ -963,9 +1013,18 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
     assert.equal(transcribeCalls, 1, 'a second summary does not retranscribe cached sections');
     assert.deepEqual(cachedDone.segments.map(s => s.speaker), [1, 0]);
     assert.equal(cachedDone.summaryStale, false);
+    const history = await (await admin(runUrl)).json();
+    assert.notEqual(history.latest, listed.latest);
+    assert.deepEqual(new Set(history.ids), new Set([history.latest, listed.latest]));
+    const replayed = await (await admin(`${runUrl}?id=${history.latest}`)).json();
+    assert.equal(replayed.sections.length, 0);
+    assert.equal(replayed.transcriptSources.find(s => s.sectionId === pendingId).runId, listed.latest);
   } finally {
     releaseSummary?.();
     globalThis.fetch = originalFetch;
+    fs.rmSync(tcpFixture, { force: true });
+    if (previousKnowledge) fs.writeFileSync(knowledgeFixture, previousKnowledge);
+    else fs.rmSync(knowledgeFixture, { force: true });
     for (const [key, value] of Object.entries(savedEnv)) value === undefined ? delete process.env[key] : process.env[key] = value;
   }
 });

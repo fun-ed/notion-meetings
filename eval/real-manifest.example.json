@@ -1,0 +1,17 @@
+{
+  "description": "範例（數值皆虛構）：把這份複製到 eval/real/manifest.json 再填真實授權錄音。eval/real/ 已 gitignore，不得提交。",
+  "cases": [
+    {
+      "id": "standup-45min",
+      "audio": "standup-45min.mp3",
+      "coverage": ["mixed-language", "overlap", "accent-variation", "noise"],
+      "approval": "V1E-0000 或批准紀錄連結：明確授權此錄音可送 OpenRouter Azure ZDR",
+      "authorizedProvider": { "zdr": true, "only": ["azure"], "allow_fallbacks": false },
+      "reference": {
+        "segments": [
+          { "start": 0, "end": 12.5, "speaker": "講者甲", "text": "逐字參考文字（人工校正）" }
+        ]
+      }
+    }
+  ]
+}
