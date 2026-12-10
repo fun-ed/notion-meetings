@@ -20,7 +20,7 @@
 
 ## D-003 轉錄採用 OpenRouter 的 MAI-Transcribe 2
 
-- 日期：2026-10-20。狀態：採用，取代原本的 Deepgram Nova-3。
+- 日期：2026-10-20。狀態：模型版本由 D-032 取代。原決策取代 Deepgram Nova-3。
 - 決策：`microsoft/mai-transcribe-2`，透過 OpenRouter `/api/v1/audio/transcriptions`，強制 `provider.zdr: true`，開啟 `azure.diarization`，有術語時帶 `azure.phraseList.phrases`。
 - 理由：在受測的專用轉錄模型中，它的術語正確率最高（乾淨 44/45、嚴苛 36/45，皆帶術語清單）；分講者在兩種音檔都是 3/3；有 ZDR 端點；每小時約 0.10 美元。聽錯時通常產生看得出來的亂碼，而不是通順的假內容。
 - 不採用的選項與原因：
@@ -334,3 +334,9 @@
 - 日期：2026-11-19。狀態：採用。
 - 圖片附件：摘要與筆記依會議權限分享，辨識結果存回原附件。私人檢討的附件只保存在本人的問答回合。
 - 會議圖：使用 Magpie 的 Flare 圖片模型與內建提示詞，從摘要或本人指定的檢討回合出圖。PNG 由使用者下載到本機，生成圖不寫回會議。資料來源、權限與 API 見 [會議圖規格](architecture.md#會議圖)。
+
+## D-032 轉錄升級至 OpenRouter MAI-Transcribe 2.5
+
+- 日期：2026-12-11。改用 `microsoft/mai-transcribe-2.5`。保留 OpenRouter Azure ZDR、分講者、前 200 個轉錄術語及 OpenCC 台灣繁體轉換。
+- 同一組合成音檔各跑兩輪。2.5 的原始輸出在乾淨音檔命中 44/45，嚴苛音檔命中 41/45，各比 2 多命中 2 個術語。兩版都正確區分三位講者。完整流程兩組都通過。詳見[準確度總表](research/2026-10-21-benchmark-standards.md#各設定的準確度總表)。
+- 若 OpenRouter Guardrail 只允許舊模型，須更新為 `microsoft/mai-transcribe-2.5` 並保留零資料保留限制。

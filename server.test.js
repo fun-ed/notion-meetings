@@ -637,6 +637,7 @@ test('transcription diagnostics: actionable errors, safe logs, real request opti
       assert.equal(url, 'https://openrouter.ai/api/v1/audio/transcriptions');
       assert.equal(opts.headers.Authorization, 'Bearer sk-private-test-key');
       const body = JSON.parse(opts.body);
+      assert.equal(body.model, 'microsoft/mai-transcribe-2.5');
       assert.equal(body.provider.zdr, true);
       assert.equal(body.provider.options.azure.diarization.enabled, true);
       assert.deepEqual(body.provider.options.azure.phraseList.phrases, ['private-term']);

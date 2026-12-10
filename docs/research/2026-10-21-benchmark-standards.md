@@ -31,13 +31,16 @@
 
 新規則或新設定要讓這些指標不下降才能啟用（D-020）。目前還沒有門檻值：要等有人工校正過的參考答案、跑出第一輪基準後再訂。
 
-## 各設定的準確度總表（到 0.6.0，加上 2026-10-22 的 D-025）
+## 各設定的準確度總表
 
 術語欄是 45 個指定術語的命中數，不是整體 CER；講者欄是合成測試的 `voices_separated`／`spk_consistent`。同一設定重跑時，嚴苛音檔的術語會在幾分之間波動，所以列出範圍。
 
 | 轉錄 | 校對／摘要 | 端點 | 乾淨 | 嚴苛 | 講者 | 結論 | 來源 |
 |---|---|---|---|---|---|---|---|
-| MAI-Transcribe 2＋術語＋OpenCC＋知識檔別名＋diff 驗證 | Opus 5.5 | magpie | 45/45 | 41～44/45 | 3/3、9/9 | **預設**（D-025）；同一份 MAI 輸出比較校對：新 43～44、舊 42～43 | [2026-10-22](2026-10-22-team-knowledge-correction.md) |
+| MAI-Transcribe 2.5＋術語＋OpenCC | Magpie 校對與摘要 | OpenRouter Azure ZDR | 45/45 | 44/45 | 3/3、9/9 | 兩組端到端回歸通過，簡體字 0 | D-032 |
+| MAI-Transcribe 2.5＋術語，原始輸出 | — | OpenRouter Azure ZDR | 44/45 | 41/45 | 3/3、9/9 | 同一組音檔跑兩輪，分數相同 | D-032 |
+| MAI-Transcribe 2＋術語，原始輸出 | — | OpenRouter Azure ZDR | 42/45 | 39/45 | 3/3、9/9 | 與 2.5 同批測試，兩輪分數相同 | D-032 |
+| MAI-Transcribe 2＋術語＋OpenCC＋知識檔別名＋diff 驗證 | Opus 5.5 | magpie | 45/45 | 41～44/45 | 3/3、9/9 | D-032 之前的預設（D-025）；同一份 MAI 輸出比較校對：新 43～44、舊 42～43 | [2026-10-22](2026-10-22-team-knowledge-correction.md) |
 | MAI-Transcribe 2＋術語＋OpenCC | Opus 5.5 | magpie | 45/45 | 40～45/45 | 3/3、9/9 | D-025 之前的預設 | [2026-10-20](2026-10-20-stt-evaluation.md)、各版 CHANGELOG |
 | 同上 | Opus 5.5 | 公司 LiteLLM | 45/45 | 42/45 | 3/3、9/9 | 通過，比 magpie 快 | [LiteLLM](2026-10-21-litellm.md) |
 | 同上 | 校對 GPT-6.1 Sol、摘要 Sol | magpie | 45/45 | 42/45 | 3/3、9/9 | 通過，但曾把誤聽改成錯的術語、沒有標【?】 | [OpenAI 模型](2026-10-21-openai-models.md) |
@@ -47,6 +50,8 @@
 | `gpt-4o-transcribe`＋術語提示 | — | 公司 LiteLLM | 41/45 | 43/45 | 沒有 | 不達標：沒有講者、會改寫內容 | 同上 |
 | `whisper-1`＋術語提示 | — | 公司 LiteLLM | 44/45 | 36/45 | 沒有 | 不達標：沒有講者、吐出提示詞 | 同上 |
 | ElevenLabs Scribe v2、AssemblyAI、Gemini、Qwen3-ASR 等 | — | OpenRouter／DeepInfra／magpie | 20～45 | 0～44 | 不一定 | 不達標（見下方第 3 節） | [2026-10-20](2026-10-20-stt-evaluation.md) |
+
+2.5 在嚴苛音檔正確辨識 `OAuth`、`refresh token` 和 `401`，仍有 `node group`、`Argo Rollouts` 等誤聽。完整流程漏掉 `state lock`。人工核對未發現原文沒有的數字或整句。摘要將部分誤聽標為待確認，但把 EKS 的調整寫成「全部」，範圍超出原文。這次只測合成短錄音。
 
 真實錄音的術語校對（2026-10-22，3 段 43～51 分鐘的內部會議，同一份 MAI 輸出各校對兩次）：加上知識檔誤聽別名後，已知誤聽的殘留從 6 降到 1、從 20 降到 2；舊版校對兩次的【?】數量差距很大（例如 55 對 105），新版穩定。別名是從同一批錄音挑出來的，數字偏樂觀。詳見 [2026-10-22 實測](2026-10-22-team-knowledge-correction.md)。
 

@@ -25,7 +25,7 @@ server.js  create() / appendSection()
         │  processMeeting(id)，背景執行
         ▼
   transcribing  依 section 順序處理尚未轉錄的檔案；每個檔案 ffmpeg → 單聲道 16 kHz 48 kbps mp3
-                → OpenRouter microsoft/mai-transcribe-2
+                → OpenRouter microsoft/mai-transcribe-2.5
                   provider.zdr=true，azure.diarization，azure.phraseList（有術語時）
   （zh-TW 或自動偵測為中文）
                 → OpenCC cn→twp，每段 text 轉台灣繁體；raw 保留原文

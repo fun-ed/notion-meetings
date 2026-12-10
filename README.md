@@ -20,7 +20,7 @@ Releases: <https://github.com/fun-ed/notion-meetings/releases> · Changes: [CHAN
 - Meeting images (0.15.0): select a file, paste an image or paste Base64 in Summary, My Notes or Meeting Review. PNG, JPEG and WebP are supported up to 700 KB each. Summary and note attachments and their recognition results follow meeting sharing. Images attached to review questions stay in the caller’s private conversation.
 - Meeting diagrams (0.15.0): in Magpie mode, select **產生會議圖** in Summary or on one of your own Meeting Review answers. A built-in prompt asks `codex/gpt-image-2.6-flare` for a Taiwan Traditional Chinese diagram. Preview it and select **下載 PNG** to keep a local copy. [Behavior and privacy details](docs/architecture.md#會議圖).
 - Meeting workspace: a wider reading area, clearer selected tabs and keyboard navigation. Collapse review settings, Markdown questions and answer turns. Meeting to-dos can be grouped by owner or completion status; drag grips or move buttons save their priority order. Regenerating a summary retains the order and completion of matching task/owner pairs, refreshes citations and appends new tasks. Removed tasks stay removed; rewritten or reassigned tasks are treated as new.
-- Transcription with MAI-Transcribe 2 through OpenRouter (zero data retention), OpenCC conversion to Taiwan wording, and a Claude pass that fixes only glossary terms. Every edit is checked: anything other than a change into a glossary term or an added 【?】 is reverted. Unsure words are marked 【?】 and the raw output is kept.
+- Transcription with MAI-Transcribe 2.5 through OpenRouter (zero data retention), OpenCC conversion to Taiwan wording, and a Claude pass that fixes only glossary terms. Every edit is checked: anything other than a change into a glossary term or an added 【?】 is reverted. Unsure words are marked 【?】 and the raw output is kept.
 - Speaker correction: rename speakers, reassign one segment or a range, merge two speakers, and add participants who did not speak.
 - Delete and restore: deleted meetings go to a trash for 30 days, where the owner can restore or permanently delete them; rename or delete from the sidebar menu, or select several in the meeting table.
 - Learning loop: meeting terms become a team glossary applied to every transcription; Hangul or kana in a Chinese transcript is flagged 【?】; Claude suggests who each speaker is from name cues ("thanks, X"), and you apply a suggestion with one click; corrected meetings can be frozen as a benchmark to track speaker accuracy and CER.
@@ -54,11 +54,11 @@ Store the OpenRouter key outside the project, readable only by you (zsh):
 read -s "K?OpenRouter key: " && mkdir -p ~/.config/openrouter && printf %s "$K" > ~/.config/openrouter/key && chmod 600 ~/.config/openrouter/key && unset K
 ```
 
-`OPENROUTER_API_KEY` overrides the file. Restrict the key with an OpenRouter guardrail: allow only `microsoft/mai-transcribe-2` and turn on zero data retention.
+`OPENROUTER_API_KEY` overrides the file. Restrict the key with an OpenRouter guardrail that allows `microsoft/mai-transcribe-2.5` and requires zero data retention. If the guardrail lists the previous model, update that entry.
 
 ## Run
 
-The default setup uses the magpie gateway for every LLM call. A company LiteLLM proxy is an alternative (see below). Transcription always uses OpenRouter MAI-Transcribe 2.
+The default setup uses the magpie gateway for every LLM call. A company LiteLLM proxy is an alternative (see below). Transcription always uses OpenRouter MAI-Transcribe 2.5.
 
 From source:
 
@@ -95,7 +95,7 @@ Open <http://localhost:3000>. The first account you create is the admin.
 2. Start with `mise exec -- npm run start:litellm`. Every built-in model without its own endpoint, Claude included, then goes through LiteLLM. The magpie prefix in model IDs (`codex/`) is dropped automatically, and the cost LiteLLM reports is recorded with each call.
 3. Under Admin › Models, press "測試" on each model you enable to confirm it answers.
 
-Transcription stays on OpenRouter MAI-Transcribe 2 in both setups. The transcription models on the company LiteLLM did not meet the zh-TW, jargon and speaker bar ([report](docs/research/2026-10-21-litellm.md)), so you still need the OpenRouter key.
+Transcription uses OpenRouter MAI-Transcribe 2.5 in both setups. The transcription models on the company LiteLLM did not meet the zh-TW, jargon and speaker bar ([report](docs/research/2026-10-21-litellm.md)), so you still need the OpenRouter key.
 
 ### Model pairing
 
@@ -107,7 +107,7 @@ Results are from the synthetic test set ([OpenAI models](docs/research/2026-10-2
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | `claude-sonnet-5-5` | Summaries when cost matters | Half Opus's input price on LiteLLM |
 | GPT-6.1 Sol | `codex/gpt-6.1-sol` | `gpt-6.1-sol` | Summaries, or correction when speed matters | Correction passed (45/45, 42/45) and is several times faster, but it once replaced a misheard word with the wrong glossary term without marking it |
 | GPT-6 Luna | `codex/gpt-6-luna` | `gpt-6-luna` | Not for term correction | Fastest and cheapest; correction failed the noisy test (39/45) |
-| MAI-Transcribe 2 | — | — | Transcription | Through OpenRouter (zero data retention) in every setup |
+| MAI-Transcribe 2.5 | — | — | Transcription | Through OpenRouter (zero data retention) in every setup |
 
 Recommended: keep Opus 5.5 as the default model. For faster or cheaper summaries, make Sonnet 5.5 or GPT-6.1 Sol the default model (or set it on an agent), and set term correction to Opus 5.5 under Admin › Models › 用途. Speaker suggestions run at low effort and work with any of these.
 

@@ -3,7 +3,7 @@
 # The endpoint and key stay on this Mac, outside the repo:
 #   ~/.config/litellm/base_url   e.g. https://<litellm-host>/v1   (or set LITELLM_BASE_URL)
 #   ~/.config/litellm/key        your LiteLLM key, mode 600        (or set LITELLM_API_KEY)
-# Transcription still uses OpenRouter MAI-Transcribe 2 (~/.config/openrouter/key): the LiteLLM transcription
+# Transcription still uses OpenRouter (~/.config/openrouter/key): the LiteLLM transcription
 # models did not meet the zh-TW + jargon + speaker bar (docs/research/2026-10-21-litellm.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."

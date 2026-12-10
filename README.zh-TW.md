@@ -20,7 +20,7 @@ Notion AI Meeting Notes 的本機復刻。錄音或上傳會議檔案後，會�
 - 會議圖片（0.15.0）：可在「摘要」、「我的筆記」或「會議檢討」選檔、貼上圖片或貼上 Base64。支援 PNG、JPEG 和 WebP，每張最多 700 KB。摘要和筆記的圖片與辨識結果會跟著會議分享。檢討提問的圖片只存在本人的私人對話。
 - 會議圖（0.15.0）：在 Magpie 模式開啟「摘要」或展開本人的一則檢討回答，按「產生會議圖」。內建提示詞會請 `codex/gpt-image-2.6-flare` 以台灣繁體中文繪製會議圖。預覽後按「下載 PNG」將圖存到本機。[功能規格與隱私說明](docs/architecture.md#會議圖)。
 - 會議閱讀介面：加寬內容、拉開文字與區塊間距，頁籤有明顯的選取狀態並支援鍵盤切換。檢討設定、Markdown 問題與回答可展開收合。會議待辦可依負責人或完成狀態分類，用拖曳把手或上下箭頭調整並儲存優先順序；更新摘要後，相同事項與負責人保留順序及完成狀態、引用更新，新增事項接在最後。已刪除的事項不補回，改寫事項或更換負責人視為新增。
-- 轉錄流程：經 OpenRouter 呼叫 MAI-Transcribe 2（零資料保留），用 OpenCC 轉成台灣用詞，再由 Claude 只修正術語表裡的詞。每處改動都會檢查：不是改成術語、也不是加【?】的改動會被還原。不確定的地方標成【?】，並保留原始辨識結果。
+- 轉錄流程：經 OpenRouter 呼叫 MAI-Transcribe 2.5（零資料保留），用 OpenCC 轉成台灣用詞，再由 Claude 只修正術語表裡的詞。每處改動都會檢查：不是改成術語、也不是加【?】的改動會被還原。不確定的地方標成【?】，並保留原始辨識結果。
 - 校正講者：可以改講者名字、把一段或一整段範圍改給別人、合併兩位講者，也能加入沒發言的參與者。
 - 刪除與還原：刪除的會議先放進垃圾桶 30 天，擁有者可以還原或永久刪除；可以從側欄選單改名或刪除，也能在會議表格勾選多場一起刪除。
 - 學習迴圈：會議的術語自動累積成團隊術語，每場轉錄都會套用；中文逐字稿出現韓文或日文假名時標【?】；Claude 依點名線索（「謝謝 X」）建議講者是誰，按一下套用；校正好的會議可以凍結成 benchmark，追蹤講者正確率與 CER。
@@ -54,11 +54,11 @@ OpenRouter 金鑰存在專案外、只有自己能讀的檔案（zsh 語法）�
 read -s "K?OpenRouter key: " && mkdir -p ~/.config/openrouter && printf %s "$K" > ~/.config/openrouter/key && chmod 600 ~/.config/openrouter/key && unset K
 ```
 
-設定 `OPENROUTER_API_KEY` 時會優先使用它。建議在 OpenRouter 為這把金鑰設定 Guardrail：只允許 `microsoft/mai-transcribe-2`，並開啟零資料保留。
+設定 `OPENROUTER_API_KEY` 時會優先使用它。建議在 OpenRouter 為這把金鑰設定 Guardrail，允許 `microsoft/mai-transcribe-2.5` 並要求零資料保留。如果清單裡是舊模型，請更新該項目。
 
 ## 執行
 
-預設設定是所有 LLM 都走 magpie gateway，也可以改用公司的 LiteLLM（見下方）。轉錄一律使用 OpenRouter 的 MAI-Transcribe 2。
+預設設定是所有 LLM 都走 magpie gateway，也可以改用公司的 LiteLLM（見下方）。轉錄一律使用 OpenRouter 的 MAI-Transcribe 2.5。
 
 從原始碼執行：
 
@@ -95,7 +95,7 @@ macOS 下載後，第一次要先執行 `xattr -d com.apple.quarantine <檔案>`
 2. 用 `mise exec -- npm run start:litellm` 啟動。沒有自己 Endpoint 的內建模型（含 Claude）都會改走 LiteLLM；模型 ID 裡 magpie 的前綴（`codex/`）會自動去掉；每次呼叫都會記錄 LiteLLM 回報的費用。
 3. 在「管理後台 › 模型」對要用的模型按「測試」，確認有回應。
 
-兩種設定的轉錄都維持 OpenRouter 的 MAI-Transcribe 2，所以仍需要 OpenRouter key。原因是公司 LiteLLM 上的轉錄模型，都達不到台灣繁體、術語與分講者的基準（[實測報告](docs/research/2026-10-21-litellm.md)）。
+兩種設定的轉錄都使用 OpenRouter 的 MAI-Transcribe 2.5，所以仍需要 OpenRouter key。公司 LiteLLM 上測過的轉錄模型未達台灣繁體、術語與分講者的基準（[實測報告](docs/research/2026-10-21-litellm.md)）。
 
 ### 模型搭配
 
@@ -107,7 +107,7 @@ macOS 下載後，第一次要先執行 `xattr -d com.apple.quarantine <檔案>`
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | `claude-sonnet-5-5` | 想省成本的摘要 | 在 LiteLLM 上的輸入價格是 Opus 的一半 |
 | GPT-6.1 Sol | `codex/gpt-6.1-sol` | `gpt-6.1-sol` | 摘要，或想要快的術語校對 | 校對通過（45/45、42/45），速度快好幾倍，但曾把聽錯的字直接改成另一個術語、沒有標【?】 |
 | GPT-6 Luna | `codex/gpt-6-luna` | `gpt-6-luna` | 不要用在術語校對 | 最快也最便宜，但校對在嚴苛音檔只有 39/45，沒有通過 |
-| MAI-Transcribe 2 | — | — | 轉錄 | 兩種設定都經 OpenRouter（零資料保留） |
+| MAI-Transcribe 2.5 | — | — | 轉錄 | 兩種設定都經 OpenRouter（零資料保留） |
 
 建議：預設模型維持 Opus 5.5。想讓摘要更快或更省，就把預設模型換成 Sonnet 5.5 或 GPT-6.1 Sol（或在 Agent 指定），再到「管理後台 › 模型 › 用途」把術語校對指定為 Opus 5.5。講者建議用 low effort，上面幾個模型都可以。
 

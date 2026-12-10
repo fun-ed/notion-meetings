@@ -276,8 +276,8 @@ async function transcribe(m, log = []) {
   }
 }
 
-const TRANSCRIBE_MODEL = 'microsoft/mai-transcribe-2';
-// Measured on MAI/Azure: 200 phrases succeeds; 201 returns HTTP 400.
+const TRANSCRIBE_MODEL = 'microsoft/mai-transcribe-2.5';
+// The 200-phrase cap was measured on MAI-Transcribe 2 and is retained for 2.5.
 const MAX_TRANSCRIPTION_PHRASES = 200;
 export function transcriptionFailure(status) {
   return ({
@@ -835,7 +835,7 @@ async function runBench(userId) {
   const weighted = f => (secs ? Math.round((ok.reduce((a, c) => a + (c[f] ?? 0) * (c.refSeconds ?? 0), 0) / secs) * 10) / 10 : null);
   const terms = await teamTerms(), picked = ai.pickFor(await aiStore.read(), 'correct'), corr = viaEnv(picked.model);
   // What produced these numbers, so a change in score can be traced to a change in setup. Hashes only: no keys or full URLs.
-  const fingerprint = { transcribe: 'microsoft/mai-transcribe-2', correct: `${corr.provider}:${corr.model}`, effort: picked.effort,
+  const fingerprint = { transcribe: TRANSCRIBE_MODEL, correct: `${corr.provider}:${corr.model}`, effort: picked.effort,
     endpoint: shortHash(endpointHost(corr)), llmRoute: process.env.LLM_PROVIDER === 'openai' ? 'openai-env' : 'per-model',
     prompt: shortHash(CORRECT_SYSTEM + aliasLines(await knowledge())), terms: shortHash([...terms].sort().join('\n')) };
   const run = { startedAt, finishedAt: nowIso(), by: userId, version: pkg.version, teamTerms: terms.length, fingerprint, cases, refSeconds: Math.round(secs),
