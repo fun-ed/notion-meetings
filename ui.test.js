@@ -785,3 +785,92 @@ test('pending todo order saves do not overwrite a different meeting or keep its 
   assert.equal(dom.window.document.querySelector('[aria-label="下移待辦 1"]').disabled, false);
   assert.equal(run('pendingNotes.get("11111111-1111-4111-8111-111111111111")'), '尚未儲存的筆記');
 });
+
+test('recovery-required summaries confirm once, send a fresh key and never retranscribe', async () => {
+  const calls = [], confirms = [];
+  const fetcher = async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path.endsWith('/summarize')) return apiResponse({}, 202);
+    if (path === '/api/meetings') return apiResponse([]);
+    return apiResponse(meetingFixture({ status: 'recovery_required', recovery: { message: '供應商已回應但本機未保存' }, sections: [{ id: 'a', transcribed: true }] }));
+  };
+  const { context, run, set } = fullUiContext(fetcher, () => Promise.resolve(), () => { confirms.push(1); return true; });
+  set({ me: { id: 'u1' }, current: meetingFixture({ id: 'm1', status: 'recovery_required', recovery: { message: '供應商已回應但本機未保存' }, sections: [{ id: 'a', transcribed: true }] }) });
+  await run('resummarize(true)');
+  const [path, opts] = calls.find(([p]) => p.includes('/summarize'));
+  const body = JSON.parse(opts.body);
+  assert.equal(confirms.length, 1, 'recovery requires one explicit confirm');
+  assert.equal(body.confirmRecovery, true);
+  assert.equal(body.retranscribe, false, 'recovery never retranscribes even when the button asked for it');
+  assert.equal(typeof opts.headers['Idempotency-Key'], 'string', 'fresh idempotency key per retry');
+  assert.ok(opts.headers['Idempotency-Key'].length > 0);
+});
+
+test('normal summaries send an idempotency key without recovery confirmation', async () => {
+  const calls = [];
+  const fetcher = async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path.endsWith('/summarize')) return apiResponse({}, 202);
+    if (path === '/api/meetings') return apiResponse([]);
+    return apiResponse(meetingFixture({ status: 'done', sections: [{ id: 'a', transcribed: true }] }));
+  };
+  const { context, run, set } = fullUiContext(fetcher, () => Promise.resolve(), () => { throw new Error('confirm must not run'); });
+  set({ me: { id: 'u1' }, current: meetingFixture({ id: 'm1', status: 'done', sections: [{ id: 'a', transcribed: true }] }) });
+  await run('resummarize()');
+  const [path, opts] = calls.find(([p]) => p.includes('/summarize'));
+  const body = JSON.parse(opts.body);
+  assert.equal(typeof opts.headers['Idempotency-Key'], 'string');
+  assert.ok(opts.headers['Idempotency-Key'].length > 0);
+  assert.equal(body.confirmRecovery, undefined);
+});
+
+test('owner target decisions send the expected run and corrections clear the draft', async () => {
+  const posts = [];
+  const targetMeeting = () => meetingFixture({ id: 'm1', perm: 'owner', status: 'done',
+    sections: [{ id: 's1', title: 'A', originalName: 'a.wav', transcribed: true }],
+    segments: [{ start: 0, end: 5, speaker: 0, sectionId: 's1', text: '原始文字' }],
+    audioVerification: { status: 'needs_review', runId: 'run-1', targets: [
+      { index: 0, sectionId: 's1', start: 0, end: 5, status: 'needs_review', mismatches: [], evidence: { primary: '原始文字', displayText: '原始文字', secondary: '二次辨識' } }] },
+    audioReview: { decisions: {}, targets: {}, sections: {} } });
+  const fetcher = async (path, opts = {}) => {
+    if (opts.method === 'PUT' && path.includes('/audio-review/targets/')) { posts.push([path, JSON.parse(opts.body)]); return apiResponse(targetMeeting(), 200); }
+    return apiResponse(targetMeeting());
+  };
+  const { run, set } = fullUiContext(fetcher);
+  set({ me: { id: 'u1' }, current: targetMeeting() });
+  await run("reviewTarget(0, 'corrected', '修訂後文字')");
+  const [path, body] = posts[0];
+  assert.ok(path.endsWith('/audio-review/targets/0'));
+  assert.equal(body.decision, 'corrected');
+  assert.equal(body.text, '修訂後文字');
+  assert.equal(body.expectedRunId, 'run-1');
+});
+
+test('owner section approval sends expectedRunId and revoke is explicit', async () => {
+  const posts = [];
+  const m = () => meetingFixture({ id: 'm1', perm: 'owner', status: 'done',
+    sections: [{ id: 's1', title: 'A', originalName: 'a.wav', transcribed: true }],
+    audioVerification: { runId: 'run-1', status: 'agreement', targets: [] } });
+  const fetcher = async (path, opts = {}) => {
+    if (opts.method === 'PUT' && path.includes('/audio-review/sections/')) { posts.push([path, JSON.parse(opts.body)]); return apiResponse(m(), 200); }
+    return apiResponse(m());
+  };
+  const { run, set } = fullUiContext(fetcher);
+  set({ me: { id: 'u1' }, current: m() });
+  await run("reviewSection('s1')");
+  assert.deepEqual(posts[0][1], { expectedRunId: 'run-1' });
+  await run("reviewSection('s1', true)");
+  assert.deepEqual(posts[1][1], { revoke: true });
+});
+
+test('audioReviewRequired labels the decision section as pending human confirmation', () => {
+  const context = markdownContext();
+  vm.runInContext(script.slice(script.indexOf('function renderSummary('), script.indexOf('const REVIEW_QUESTION_MARKER')), context);
+  const html = context.renderSummary({ summary: '## 摘要\nx\n\n## 決策\n保留錄音\n\n## 待辦事項\n無', actions: [], audioReviewRequired: true });
+  const box = context.document.createElement('div');
+  box.innerHTML = html;
+  const heading = [...box.querySelectorAll('h2, h3')].find(h => h.textContent.includes('決策'));
+  assert.ok(heading.textContent.includes('待人工確認'));
+  const clear = context.renderSummary({ summary: '## 決策\n保留錄音', actions: [], audioReviewRequired: false });
+  assert.ok(!clear.includes('待人工確認'));
+});

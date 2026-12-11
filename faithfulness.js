@@ -50,8 +50,10 @@ export function citationsOf(text) {
       // shortcut: malformed chains like 1-3-5 are ignored; upgrade to tolerant splitting if models emit them
       if (range) {
         const [lo, hi] = [+range[1], +range[2]];
-        if (hi >= lo && hi - lo < 200) for (let n = lo; n <= hi; n++) out.add(n);
-      } else if (/^\d+$/.test(part)) out.add(+part);
+        if (Number.isSafeInteger(lo) && Number.isSafeInteger(hi) && hi >= lo && hi - lo < 200) {
+          for (let n = lo; n <= hi; n++) out.add(n);
+        }
+      } else if (/^\d+$/.test(part) && Number.isSafeInteger(+part)) out.add(+part);
     }
   return [...out].sort((a, b) => a - b);
 }

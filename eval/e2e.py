@@ -28,7 +28,7 @@ for audio, tempo, min_terms in (('meeting.mp3', 1.0, 44), ('meeting-hard.mp3', 1
     req = urllib.request.Request(f'{base}/api/meetings?{q}', open(f'{d}/{audio}', 'rb').read(), {'Content-Type': 'audio/mpeg'})
     m = json.load(urllib.request.urlopen(req))
     t = time.time()
-    while m['status'] not in ('done', 'error') and time.time() - t < 600:
+    while m['status'] not in ('done', 'error', 'recovery_required') and time.time() - t < 600:
         time.sleep(2)
         m = json.load(urllib.request.urlopen(f"{base}/api/meetings/{m['id']}"))
     text = ''.join(s['text'] for s in m['segments'])

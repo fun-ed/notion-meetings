@@ -373,7 +373,7 @@ const dt = iso => new Date(iso).toLocaleString('zh-TW', { timeZone: TZ, hour12: 
 const spk = (m, s) => m.speakers?.[s] || `Speaker ${s < 26 ? String.fromCharCode(65 + s) : s + 1}`;
 const COLORS = ['#2383e2', '#d9730d', '#0f7b6c', '#9065b0', '#c14c8a', '#64473a'];
 const TYPES = { auto: ['自動', 'gray'], team: ['團隊會議', 'blue'], standup: ['站立會議', 'green'], sales: ['業務會議', 'orange'] };
-const STATUS = { draft: ['草稿', 'gray'], transcribing: ['轉錄中', 'yellow'], correcting: ['校對術語中', 'yellow'], summarizing: ['產生摘要中', 'yellow'], done: ['完成', 'green'], error: ['失敗', 'red'] };
+const STATUS = { draft: ['草稿', 'gray'], transcribing: ['轉錄中', 'yellow'], correcting: ['校對術語中', 'yellow'], summarizing: ['產生摘要中', 'yellow'], recovery_required: ['待確認', 'red'], done: ['完成', 'green'], error: ['失敗', 'red'] };
 const BUSY = ['transcribing', 'correcting', 'summarizing'];
 const LANGS = [['zh-TW', '中文（台灣，含中英夾雜）'], ['auto', '自動偵測'], ['zh-CN', '中文（簡體）'], ['en', 'English'], ['ja', '日本語'], ['ko', '한국어'],
   ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['pt', 'Português'], ['ru', 'Русский'], ['th', 'ไทย'], ['vi', 'Tiếng Việt'],
@@ -1406,6 +1406,18 @@ const todo = (m, a, i, html, extra = '') => `<label class="todo ${a?.done ? 'don
 function renderSummary(m) {
   const box = document.createElement('div');
   box.innerHTML = markdown(m.summary);
+  // Decisions are not final while the audio review gate is unresolved, even when the
+  // automatic verification agreed: the owner's listening approval is still missing.
+  if (m.audioReviewRequired) {
+    for (const h of box.querySelectorAll('h2, h3')) {
+      if (!h.textContent.includes('決策') || h.querySelector('.review-pending')) continue;
+      const label = document.createElement('span');
+      label.className = 'review-pending';
+      label.style.cssText = 'font-size:12px;font-weight:400;color:var(--yellow,#b48b00);margin-left:8px';
+      label.textContent = '（待人工確認）';
+      h.append(label);
+    }
+  }
   const plain = text => { const el = document.createElement('div'); el.innerHTML = markdown(text); return el.textContent.replace(/\s+/g, ' ').trim(); };
   const actions = (m.actions ?? []).map(a => ({ text: plain(a.text), owner: plain(a.owner || '未指定') })), used = new Set();
   // shortcut: identical task/owner pairs follow stored order; add action IDs if duplicates must stay distinct.
@@ -1827,11 +1839,24 @@ function render(m) {
   const staleNote = m.summaryStale && !busy ? '<p class="notice">會議內容已變更，摘要與待辦事項尚未更新。</p>' : '';
   const reviewState = m.audioVerification?.status;
   const reviewTargets = m.summaryStale ? [] : (m.audioVerification?.targets ?? []).filter(t => t.status !== 'agreement');
+  const reviewDecisions = m.audioReview?.decisions ?? {}, reviewRefs = m.audioReview?.targets ?? {};
+  const targetDecision = t => reviewDecisions[reviewRefs[t.index]?.key] ?? null;
+  const correctionRows = Object.values(reviewDecisions).filter(d => d.status === 'corrected')
+    .map(d => `<li><a href="#seg-${d.evidence.index + 1}" onclick="return seek(${d.evidence.index + 1})">第 ${d.evidence.index + 1} 段</a>
+      已由 ${esc(d.decisionBy === me?.id ? '你' : '擁有者')} 修訂：「${esc(d.sourceVersion.text)}」→「${esc(d.correctedVersion.text)}」<span class="muted">${esc(dt(d.decidedAt))}</span></li>`).join('');
   const audioReviewNote = !busy && ['needs_review', 'pending', 'invalid_input'].includes(reviewState)
     ? `<p class="notice" role="status">${reviewState === 'pending' ? '音訊複核尚未完成。' : '音訊有待人工複核的片段。'}請回聽原始錄音。</p>${reviewTargets.length ? `
-      <details><summary>待回聽片段（${reviewTargets.length}）</summary><ul>${reviewTargets.map(t => `<li>
+      <details open><summary>待回聽片段（${reviewTargets.length}）</summary><ul>${reviewTargets.map(t => { const decided = targetDecision(t); return `<li>
         <a href="#seg-${t.index + 1}" onclick="return seek(${t.index + 1})">第 ${t.index + 1} 段 · ${esc(fmt(t.start))}</a>
-        ${esc((t.mismatches ?? []).map(d => d.detail).filter(Boolean).join('、') || t.error || '')}</li>`).join('')}</ul></details>` : ''}` : '';
+        ${esc((t.mismatches ?? []).map(d => d.detail).filter(Boolean).join('、') || t.error || '')}
+        ${t.evidence?.secondary != null ? `<br><span class="muted">原始：${esc(t.evidence.primary ?? '')}</span><br><span class="muted">二次辨識：${esc(t.evidence.secondary)}</span>` : ''}
+        ${decided ? `<br>${tag([{ confirmed: '已確認', rejected: '不採用二次辨識，待修訂或重跑', corrected: '已修訂' }[decided.status] ?? decided.status, decided.status === 'confirmed' ? 'green' : decided.status === 'corrected' ? 'blue' : 'red'])}` : ''}
+        ${m.perm === 'owner' && !decided ? `<br><button class="ghost" onclick="reviewTarget(${t.index}, 'confirmed')">確認原文正確</button>
+          <button class="ghost" onclick="reviewTarget(${t.index}, 'rejected')">不採用二次辨識</button>
+          <button class="ghost" onclick="correctingTarget = correctingTarget === ${t.index} ? null : ${t.index}; render(current)">修訂文字</button>
+          ${correctingTarget === t.index ? `<div><textarea rows="2" aria-label="第 ${t.index + 1} 段修訂文字" oninput="correctionDrafts[${t.index}] = this.value">${esc(correctionDrafts[t.index] ?? t.evidence?.displayText ?? '')}</textarea>
+          <button class="primary" onclick="reviewTarget(${t.index}, 'corrected', correctionDrafts[${t.index}])">儲存修訂</button></div>` : ''}` : ''}</li>`; }).join('')}</ul></details>` : ''}
+      ${correctionRows ? `<details><summary>修訂紀錄</summary><ul>${correctionRows}</ul></details>` : ''}` : '';
   const spkOpts = (cur, extra = '') => speakerIds.filter(x => x !== cur).map(x => `<option value="${x}">${esc(spk(m, x))}</option>`).join('') + extra;
   const bodies = {
     summary: tab === 'summary' ? `${busy && !m.summary ? `<p class="muted">⏳ ${STATUS[m.status][0]}…</p>`
@@ -1875,7 +1900,7 @@ function render(m) {
         .map(a => `<option value="${a.id}" ${(m.agentId || 'general') === a.id ? 'selected' : ''} title="${esc(a.description)}">${esc(a.name)}</option>`).join('')}</select>
         <span class="muted">產生或更新摘要時套用</span>`)}
       ${prop('◉', '類型', tag(TYPES[m.template] ?? TYPES.auto))}
-      ${prop('◎', '狀態', tag(STATUS[m.status] ?? [m.status, 'gray']) + (m.error ? ` <span class="err">${esc(m.error)}</span>` : ''))}
+      ${prop('◎', '狀態', tag(STATUS[m.status] ?? [m.status, 'gray']) + (m.error ? ` <span class="err">${esc(m.error)}</span>` : '') + (m.status === 'recovery_required' && m.recovery?.message ? ` <span class="err">${esc(m.recovery.message)}</span>` : ''))}
       ${prop('👥', '參與者', m.people.map(p => `<span class="tag gray" title="${esc(p.leader ? `Y leader：${p.leader}` : '')}">${esc(p.name)}${p.team ? ` · ${esc(p.team)}` : ''}</span>`
         + (m.participants.includes(p.name) ? `<button class="tag-x" aria-label="移除參與者 ${esc(p.name)}" onclick="setParticipants(current.participants.filter((_, k) => k !== ${m.participants.indexOf(p.name)}))">×</button>` : '')).join('')
         + `<input class="tag-add" list="dl-people" aria-label="新增參與者" placeholder="＋ 新增參與者，Enter 加入，逗號分隔多個" onchange="setParticipants([...current.participants, ...canonList(this.value, directory.people.map(p => p.name))])" onkeydown="if (event.key === 'Backspace' && !this.value && current.participants.length) setParticipants(current.participants.slice(0, -1))">`)}
@@ -1912,6 +1937,7 @@ function render(m) {
         <div class="section-row"><button data-keep aria-pressed="${selectedSection === s.id}" aria-label="播放第 ${i + 1} 部分：${esc(s.title)}" onclick="playSection(${esc(JSON.stringify(s.id))}, true)">${selectedSection === s.id ? '已選取' : '播放'}</button>
           <a href="/api/meetings/${m.id}/audio?section=${s.id}&download" download>${esc(s.originalName)}</a>
           <span class="muted">${s.transcribed ? '已轉錄' : '待轉錄'}</span></div>
+        ${s.transcribed ? `<div class="section-row" data-keep>${sectionReviewRow(m, s)}</div>` : ''}
       </section>`).join('')}</div>
       ${m.sections.length ? `<div class="current-section" aria-live="polite">目前選取：第 ${m.sections.findIndex(s => s.id === selectedSection) + 1} 部分 · ${esc(m.sections.find(s => s.id === selectedSection)?.title ?? '')}</div>` : ''}
       <div id="audioSlot"></div>
@@ -2132,14 +2158,77 @@ async function mergeSpeaker(from, to) {
   render(current);
 }
 
+// ---- 人工複核（擁有者）----
+// Owner listening approval and target decisions are bound server-side to the exact run,
+// transcript and audio hashes; the UI only names what the owner saw (expectedRunId).
+let correctingTarget = null;
+const correctionDrafts = {};
+
+function sectionReviewRow(m, s) {
+  const review = m.audioReview ?? {}, approval = review.sections?.[s.id], consent = review.consent?.[s.id];
+  const owner = m.perm === 'owner';
+  const approvalHtml = approval
+    ? `${tag(['已核准', 'green'])} <span class="muted">${esc(dt(approval.approvedAt))}</span>${owner ? ` <button class="ghost" onclick="reviewSection(${esc(JSON.stringify(s.id))}, true)">撤銷核准</button>` : ''}`
+    : `${tag(['未核准', 'yellow'])}${owner ? ` <button class="ghost" onclick="reviewSection(${esc(JSON.stringify(s.id))})">我已回聽，核准這段錄音</button>` : ''}`;
+  const consentHtml = consent
+    ? `<span class="muted">二次辨識同意至 ${esc(dt(consent.expiresAt))}${consent.expiresAt <= new Date().toISOString() ? '（已過期）' : ''}</span>${owner ? ` <button class="ghost" onclick="reviewConsent(${esc(JSON.stringify(s.id))}, true)">撤銷同意</button>` : ''}`
+    : owner ? `<details class="consent"><summary class="muted">同意二次辨識（音訊會送到外部服務）</summary>
+        <label class="muted">效期 <input type="datetime-local" id="consent-exp-${esc(s.id)}" aria-label="同意效期"></label>
+        <label class="muted">核准依據 <input id="consent-ref-${esc(s.id)}" aria-label="核准依據" placeholder="例如 DPA 或核准紀錄編號" maxlength="200"></label>
+        <button class="ghost" onclick="reviewConsent(${esc(JSON.stringify(s.id))})">同意</button></details>` : '';
+  return `<span aria-label="這段錄音的人工複核">人工複核：${approvalHtml}</span> <span aria-label="二次辨識同意">${consentHtml}</span>`;
+}
+
+async function reviewSection(sectionId, revoke = false) {
+  try {
+    const m = await api(`/api/meetings/${current.id}/audio-review/sections/${encodeURIComponent(sectionId)}`, json('PUT',
+      revoke ? { revoke: true } : { expectedRunId: current.audioVerification?.runId ?? null }));
+    if (current?.id === m.id) current = { ...m, notes: pendingNotes.get(m.id) ?? m.notes };
+    render(current);
+  } catch (e) { alert(e.message); render(current); }
+}
+
+async function reviewConsent(sectionId, revoke = false) {
+  try {
+    const rawExpiry = $(`#consent-exp-${CSS.escape(sectionId)}`)?.value ?? '';
+    const body = revoke ? { revoke: true } : {
+      expiresAt: Number.isNaN(Date.parse(rawExpiry)) ? '' : new Date(rawExpiry).toISOString(),
+      approvalRef: $(`#consent-ref-${CSS.escape(sectionId)}`)?.value ?? '',
+    };
+    if (!revoke && (!body.approvalRef.trim() || !body.expiresAt)) return alert('同意需要效期與核准依據');
+    const m = await api(`/api/meetings/${current.id}/audio-review/consent/${encodeURIComponent(sectionId)}`, json('PUT', body));
+    if (current?.id === m.id) current = { ...m, notes: pendingNotes.get(m.id) ?? m.notes };
+    render(current);
+  } catch (e) { alert(e.message); render(current); }
+}
+
+async function reviewTarget(index, decision, text) {
+  try {
+    const m = await api(`/api/meetings/${current.id}/audio-review/targets/${index}`, json('PUT',
+      { decision, text, expectedRunId: current.audioVerification?.runId ?? null }));
+    delete correctionDrafts[index];
+    if (correctingTarget === index) correctingTarget = null;
+    if (current?.id === m.id) current = { ...m, notes: pendingNotes.get(m.id) ?? m.notes };
+    render(current);
+  } catch (e) { alert(e.message); render(current); }
+}
+
 async function resummarize(retranscribe = false) {
   if (rec?.state === 'recording' || uploading) return alert('請先完成錄音或上傳，再產生會議筆記。');
+  // Recovery never retranscribes implicitly: the server replays the stored settings, so
+  // confirmRecovery is sent without retranscribe and always with a fresh idempotency key.
+  const recovery = current.status === 'recovery_required';
+  if (recovery) {
+    const message = current.recovery?.message || '上次處理結果不確定，需要人工確認後才能繼續。';
+    if (!confirm(`${message}\n\n確定要繼續處理嗎？`)) return;
+    retranscribe = false;
+  }
   try {
     await saveNotes();
     await api(`/api/meetings/${current.id}/summarize`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify({ template: $('#tpl')?.value ?? current.template, outputLang: $('#outLang')?.value ?? current.outputLang, agentId: current.agentId,
-        instructions: $('#instr')?.value ?? current.instructions, retranscribe }),
+        instructions: $('#instr')?.value ?? current.instructions, retranscribe, ...(recovery && { confirmRecovery: true }) }),
     });
   } catch (e) { alert(e.message); }
   openMeeting(current.id);

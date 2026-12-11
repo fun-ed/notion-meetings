@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import {
   segmentStages, diffCaptures, loadCapture, runCaptureDiff,
   validateVerifierResult, verificationInput, verifyCase, discoverMeetingDirs, runVerifyFixtures,
-  CORPUS_WINDOWS, validateCorpusCase, runAudioBenchmark,
+  CORPUS_WINDOWS, validateCorpusCase, runAudioBenchmark, secondaryGrantIssues,
 } from './audio-benchmark.mjs';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -117,6 +118,27 @@ function fakeMeeting(dir, withAudio = true) {
   if (withAudio) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '2', path.join(dir, 'recording.mp4')]);
 }
 
+// Per-record consent manifest for actual-mode tests: realpath + SHA256 must match the section file,
+// consent must be unexpired, explicit secondaryVerification, azure-only ZDR without fallbacks.
+// mutate() tweaks the case for fault tests. The manifest lives inside the meeting dir so audio resolves there.
+function writeGrantManifest(dir, mutate = {}) {
+  const audioFile = path.join(dir, 'recording.mp4');
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(audioFile)).digest('hex');
+  const kase = {
+    id: 'grant-test', audio: 'recording.mp4',
+    consent: {
+      record: 'V1E-1234 批准紀錄', scope: 'azure-only ZDR',
+      secondaryVerification: true, expires: '2099-01-01',
+    },
+    authorizedProvider: { zdr: true, only: ['azure'], allow_fallbacks: false },
+    sha256: hash,
+    ...mutate,
+  };
+  const file = path.join(dir, 'corpus-manifest.json');
+  fs.writeFileSync(file, JSON.stringify({ optedIn: true, cases: [kase] }));
+  return file;
+}
+
 test('verificationInput builds the verifyMeetingAudio contract input from a meeting dir', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vi-'));
   fakeMeeting(dir);
@@ -181,12 +203,59 @@ test('mode actual gates on secondary approval; approved low-risk input never tri
   const noApproval = await verifyCase(dir, { mode: 'actual' });
   assert.equal(noApproval.provenance, 'PENDING');
   assert.match(noApproval.note, /secondary-approval/);
-  // server.js requestAudioVerification and audio-verification.js are merged: with approval the engine
-  // completes locally, finds nothing risky, and never calls the provider — PASS without spend
-  const withApproval = await verifyCase(dir, { mode: 'actual', secondaryApproval: 'V1E-1234 批准' });
+  // the approval string alone is not per-record authorization: without a consent manifest the engine
+  // never runs even when the operator typed an approval
+  const approvalOnly = await verifyCase(dir, { mode: 'actual', secondaryApproval: 'V1E-1234 批准' });
+  assert.equal(approvalOnly.provenance, 'PENDING');
+  assert.match(approvalOnly.note, /corpus-manifest/);
+  // server.js requestAudioVerification and audio-verification.js are merged: with approval AND a matching
+  // consent manifest the engine completes locally, finds nothing risky, and never calls the provider — PASS without spend
+  const corpusManifest = writeGrantManifest(dir);
+  const withApproval = await verifyCase(dir, { mode: 'actual', secondaryApproval: 'V1E-1234 批准', corpusManifest });
   assert.equal(withApproval.provenance, 'PASS');
   assert.equal(withApproval.status, 'not_required');
   assert.equal(withApproval.callback.attempts, 0, 'no risk means no secondary model call');
+});
+
+test('mode actual consent faults stop before the engine runs — missing, mismatched or expired grant means no network', async () => {
+  // each fault is tested with a spy engine + spy callback: neither must ever run
+  const probe = async (mutate, notePart) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-grant-'));
+    fakeMeeting(dir);
+    let engineRan = false, callbackRan = false;
+    const opts = {
+      mode: 'actual', secondaryApproval: 'V1E-1234 批准',
+      requestAudioVerification: async () => { callbackRan = true; return { text: 'x' }; },
+      deps: { verifyMeetingAudio: async () => { engineRan = true; return { status: 'agreement', targets: [], evidence: [] }; } },
+    };
+    if (mutate !== null) opts.corpusManifest = writeGrantManifest(dir, mutate);
+    const r = await verifyCase(dir, opts);
+    assert.equal(r.provenance, 'PENDING', `${notePart}: ${r.provenance}`);
+    if (notePart) assert.match(r.note, notePart);
+    assert.equal(engineRan, false, 'engine must not run without a valid grant');
+    assert.equal(callbackRan, false, 'no network before consent validation');
+  };
+  await probe(null, /corpus-manifest/); // no manifest at all
+  await probe({ audio: 'other-file.mp4' }, /realpath/); // no case matches the section file
+  await probe({ sha256: '0'.repeat(64) }, /SHA256/); // same path but consent-time content changed
+  await probe({ consent: { record: 'V1E-1 批准', scope: 'azure-only ZDR', secondaryVerification: true, expires: '2020-01-01' } }, /expires|同意/);
+  await probe({ consent: { record: 'V1E-1 批准', scope: 'azure-only ZDR', secondaryVerification: false, expires: '2099-01-01' } }, /secondaryVerification|同意/);
+  await probe({ authorizedProvider: { zdr: true, only: ['azure'], allow_fallbacks: true } }, /fallback|同意/);
+  // a valid grant lets the same spies through: the engine runs and the callback may be exercised
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-grant-ok-'));
+  fakeMeeting(dir);
+  const corpusManifest = writeGrantManifest(dir);
+  let engineRan = false;
+  const ok = await verifyCase(dir, {
+    mode: 'actual', secondaryApproval: 'V1E-1234 批准', corpusManifest,
+    requestAudioVerification: async () => ({ text: 'x' }),
+    deps: { verifyMeetingAudio: async () => { engineRan = true; return { status: 'not_required', targets: [], evidence: [] }; } },
+  });
+  assert.equal(engineRan, true, 'valid per-record grant admits the engine');
+  assert.notEqual(ok.provenance, 'FAIL');
+  // direct contract check on the exported validator
+  const faults = await secondaryGrantIssues(corpusManifest, dir, [{ id: 'main', file: 'recording.mp4' }]);
+  assert.deepEqual(faults, []);
 });
 
 test('runVerifyFixtures marks every pinned case SIMULATED and checks expectations', async () => {
@@ -298,7 +367,7 @@ test('mode actual wires transcribeClip from requestAudioVerification and instrum
   let seenDeps = null;
   const calls = [];
   const r = await verifyCase(dir, {
-    mode: 'actual', secondaryApproval: 'V1E-1234 批准',
+    mode: 'actual', secondaryApproval: 'V1E-1234 批准', corpusManifest: writeGrantManifest(dir),
     requestAudioVerification: async (audio, lang, log) => {
       calls.push({ audioBytes: audio?.length ?? null, lang });
       log.push({ kind: 'transcribe', costUsd: 0.001, ms: 5 });
@@ -339,7 +408,7 @@ test('mode actual prefers injected requestAudioVerification over the server.js i
   }));
   let injectedCalls = 0;
   const r = await verifyCase(dir, {
-    mode: 'actual', secondaryApproval: 'V1E-1234 批准',
+    mode: 'actual', secondaryApproval: 'V1E-1234 批准', corpusManifest: writeGrantManifest(dir),
     requestAudioVerification: async (audio, lang, log) => {
       injectedCalls++;
       log.push({ kind: 'transcribe', costUsd: 0.0005, ms: 3 });

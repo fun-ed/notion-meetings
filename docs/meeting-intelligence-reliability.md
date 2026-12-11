@@ -37,21 +37,21 @@ ASR 固定走正式 Azure 路由，評分原始輸出。摘要用固定逐字稿
 
 ## 匯出到既有 Notion 頁面
 
-先確認頁面是授權給此會議的目的地，並備份現有內容。匯出指令以 `NOTION_API_TOKEN` 驗證，可用 `mise exec -- node scripts/export-notion.js --help` 核對參數。匯出會替換該頁的內容，內容相同時跳過寫入。匯出前檢查摘要是否過期，以及驗證是否需要人工確認。
+確認頁面獲准接收此會議摘要。由頁面擁有者加入兩個獨立純文字區塊 `notion-meetings:export-begin <region-id>` 與 `notion-meetings:export-end <region-id>`，先留空兩個標記之間，並在標記之前和之後各保留一個頁面區塊。匯出器使用 `NOTION_API_TOKEN`，只更新指定範圍。預設 region ID 為會議 ID，也可用 `--region` 明確指定。
 
 ```bash
-mise exec -- node scripts/export-notion.js --snapshot "$meeting_json" --page "$notion_page_id" --replace
+mise exec -- node scripts/export-notion.js --snapshot "$meeting_json" --page "$notion_page_id" --region "$region_id"
 ```
 
 只有審閱警示並確認摘要可匯出時才加 `--reviewed`。頁面過大、存在無法序列化的 blocks、缺少有效驗證或摘要過期時，程式拒絕寫入。
 
-若 PATCH 的結果不明，先開該頁確認內容，再決定是否重送。請避免讓多個人或不同會議同時覆寫同一個目的頁面。
+寫入意圖、寫前頁面和內容雜湊保存在 `DATA_DIR/notion-export/`。結果不明時，讀回預期內容可確認已套用。若仍是寫前內容，保持待對帳，因為舊請求可能晚到。要以 `--resolve --outcome external` 結案，先由頁面擁有者修改專屬範圍，使舊請求的比對內容失效，再提供日誌指紋與讀回雜湊。工具也會拒絕還原可能使該舊請求再次匹配的內容。一般外部編輯可用 `--adopt --readback-hash` 將核對過的內容認領為新基準。兩個指令會讀取 Notion 並更新本機日誌。 [Phase 4.1 回退與資料保存](audio-grounded-meeting-intelligence.md)
 
 ## 回退
 
 1. 停止目前版本的本機服務，保留 `DATA_DIR` 的一致備份與處理歷程。確認沒有執行中的工作再切換。
 2. 回到前一個已驗證的版本 `9c3157a`，沿用現有 `DATA_DIR`。新欄位與 run 檔可保留，前版會忽略額外欄位。回退後請保持 OpenRouter Guardrail 的 Azure ZDR 限制。前版程式只有通用 ZDR 旗標，需要 Azure-only 時保留新路由變更。
-3. 若 Notion 頁面已被替換，使用該頁的版本紀錄或寫入前備份恢復。切換本機版本不會復原外部頁面。
+3. 本機回退不會還原外部頁面。Notion 有待對帳的寫入先查證，再從備份確認並還原專屬範圍。
 
 ## Definition of Done
 

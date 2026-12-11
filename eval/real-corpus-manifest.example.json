@@ -1,5 +1,5 @@
 {
-  "description": "範例（數值皆虛構）：把這份複製到 eval/real/corpus-manifest.json 再填真實授權語料。eval/real/ 已 gitignore，不得提交。optedIn 必須是 true 才代表整個 corpus 已批准。",
+  "description": "範例（數值皆虛構）：把這份複製到 eval/real/corpus-manifest.json 再填真實授權語料。eval/real/ 已 gitignore，不得提交。optedIn 必須是 true 才代表整個 corpus 已批准。mode actual 跑二次驗證時，每個 section 音訊檔的 realpath 與 SHA256 必須與某個 case 的 audio 相符，且該 case 的 consent 未過期、secondaryVerification 為 true、provider 限 azure ZDR 無 fallback；任一項不符就不會執行引擎、不會連線。--secondary-approval 字串本身不是逐筆授權。",
   "optedIn": false,
   "cases": [
     {
@@ -14,6 +14,7 @@
         "expires": "2027-12-31"
       },
       "authorizedProvider": { "zdr": true, "only": ["azure"], "allow_fallbacks": false },
+      "sha256": "填入授權當時 audio 原始檔的 64 位十六進位 SHA-256，實際外送必填",
       "reference": {
         "segments": [
           { "start": 0, "end": 12.5, "speaker": "講者甲", "text": "逐字參考文字（人工校正）" }

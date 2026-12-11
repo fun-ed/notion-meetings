@@ -1473,3 +1473,86 @@ test('deleting meetings: trash, restore, purge, empty drafts, permissions', asyn
   assert.equal(await purgeExpired(Date.now() + (TRASH_DAYS + 1) * 864e5), 1);
   assert.deepEqual(await (await admin(`${base}/trash`)).json(), []);
 });
+
+test('audio-review routes confine secondary ASR to the approved recording and invalidate old decisions after correction', async t => {
+  const draft = await (await admin(base, json('POST', { title: 'Synthetic audio authorization', lang: 'zh-TW' }))).json();
+  await appendMedia(draft.id, 'a.wav', 'A', silentWav());
+  const { sections } = await (await appendMedia(draft.id, 'b.wav', 'B', silentWav())).json();
+  const url = `${base}/${draft.id}`;
+  const fixture = localMeeting(draft.id);
+  fixture.sections.forEach(s => { s.transcribed = true; });
+  fixture.segments = sections.map(s => ({ sectionId: s.id, start: 0, end: 0.8, speaker: 0, raw: '不要刪除錄音', text: '不要刪除錄音' }));
+  saveLocalMeeting(draft.id, fixture);
+  const file = path.join(process.env.DATA_DIR, 'transmission-policy.json');
+  const aiFile = path.join(process.env.DATA_DIR, 'ai.json');
+  const previousAI = fs.readFileSync(aiFile);
+  fs.writeFileSync(aiFile, '{"models":[],"agents":[]}');
+  const env = { LLM_PROVIDER: 'openai', OPENAI_BASE_URL: 'http://audio-review-test/v1', OPENAI_API_KEY: 'synthetic', OPENROUTER_API_KEY: 'synthetic' };
+  const saved = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    fs.writeFileSync(aiFile, previousAI);
+    fs.rmSync(file, { force: true });
+    for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : process.env[key] = value;
+  });
+  Object.assign(process.env, env);
+  fs.writeFileSync(file, JSON.stringify({ audioVerification: ['https://openrouter.ai'], llm: ['http://audio-review-test'] }));
+  let calls = 0;
+  globalThis.fetch = async (target, init) => {
+    if (String(target).startsWith('http://127.0.0.1:')) return realFetch(target, init);
+    const request = JSON.parse(init.body);
+    if (String(target) === 'https://openrouter.ai/api/v1/audio/transcriptions') {
+      calls++;
+      assert.equal(request.model, 'microsoft/mai-transcribe-2');
+      assert.deepEqual(request.provider.only, ['azure']);
+      assert.equal(request.provider.zdr, true);
+      assert.equal(request.provider.allow_fallbacks, false);
+      return Response.json({ segments: [], text: '刪除錄音' });
+    }
+    assert.equal(String(target), 'http://audio-review-test/v1/chat/completions');
+    const content = request.messages[1].content.startsWith('候選名字：') ? '{"hints":[]}'
+      : '## 摘要\n保留錄音 [1]\n## 重點\n- 保留錄音 [1]\n## 決策\n無\n## 待辦事項\n無';
+    return Response.json({ choices: [{ message: { content } }] });
+  };
+  const [first, second] = sections;
+  const grant = { approvalRef: 'Synthetic consent', expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const viewer = client();
+  assert.equal((await viewer(`${api}/auth/login`, json('POST', { username: 'mei', password: 'password2' }))).status, 200);
+  assert.equal((await viewer(`${url}/audio-review/consent/${first.id}`, json('PUT', grant))).status, 403);
+  assert.equal((await admin(`${url}/audio-review/consent/${first.id}`, json('PUT', { ...grant, expiresAt: '2000-01-01' }))).status, 400);
+  assert.equal((await admin(`${url}/audio-review/consent/${first.id}`, json('PUT', grant))).status, 200);
+  assert.equal((await admin(`${url}/summarize`, json('POST', {}))).status, 202);
+  const done = await waitMeeting(draft.id, m => m.status === 'done');
+  assert.equal(calls, 1);
+  assert.equal(done.audioReviewRequired, true);
+  assert.equal(done.audioVerification.targets.find(s => s.sectionId === second.id).evidence.secondary, null);
+  const review = `${url}/audio-review/targets/0`;
+  assert.equal((await admin(review, json('PUT', { decision: 'confirm', expectedRunId: 'stale' }))).status, 409);
+  const corrected = await (await admin(review, json('PUT', { decision: 'correct', text: '務必保留這段錄音', expectedRunId: done.summaryRunId }))).json();
+  assert.equal(corrected.summaryStale, true);
+  assert.equal(corrected.segments[0].text, '務必保留這段錄音');
+  assert.equal(corrected.segments[1].text, '不要刪除錄音');
+  const [decision] = Object.values(corrected.audioReview.decisions);
+  assert.equal(decision.evidence.runId, done.summaryRunId);
+  assert.equal(decision.evidence.secondary, '刪除錄音');
+  assert.equal(decision.evidence.audioHash, done.audioVerification.audioHashes[first.id]);
+  assert.equal((await admin(`${url}/audio-review/consent/${first.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await admin(`${url}/summarize`, json('POST', {}))).status, 202);
+  const rerun = await waitMeeting(draft.id, m => m.status === 'done' && m.summaryRunId !== done.summaryRunId);
+  assert.equal(calls, 1, 'revoked consent blocks further secondary ASR');
+  assert.equal(rerun.segments[0].text, corrected.segments[0].text);
+  assert.equal(rerun.audioReview.decisions[decision.key].evidence.runId, done.summaryRunId);
+  assert.equal(rerun.audioReviewRequired, true, 'a new run requires fresh review');
+  const expectedRunId = rerun.summaryRunId;
+  for (const target of rerun.audioVerification.targets) {
+    assert.equal((await admin(`${url}/audio-review/targets/${target.index}`, json('PUT', { decision: 'confirm', expectedRunId }))).status, 200);
+  }
+  for (const section of sections) {
+    assert.equal((await admin(`${url}/audio-review/sections/${section.id}`, json('PUT', { expectedRunId }))).status, 200);
+  }
+  assert.equal((await (await admin(url)).json()).audioReviewRequired, false);
+  fs.appendFileSync(path.join(path.dirname(localMeetingFile(draft.id)), fixture.sections[0].file), 'changed synthetic recording');
+  assert.equal((await (await admin(url)).json()).audioReviewRequired, true);
+  assert.equal((await admin(`${url}/audio-review/sections/${first.id}`, json('PUT', { expectedRunId }))).status, 409);
+});

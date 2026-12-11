@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import { validateFaithfulness } from './faithfulness.js';
 import { createTcpGlossaryAligner, loadTcpGlossary } from './tcp-glossary.js';
 import { assertDataTransfer, externalKnowledge, externalTerms } from './data-policy.js';
 import { verifyMeetingAudio } from './audio-verification.js';
+import { hashTranscript, grantConsent, revokeConsent, bindSectionApproval, revokeSectionApproval, decideTarget, gateFlags } from './meeting-audio-review.js';
 import pkg from './package.json' with { type: 'json' };
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -327,15 +329,17 @@ export function requestTranscription(audio, lang, terms, log = [], meetingId = n
   return requestAzureTranscription(audio, lang, terms, log, meetingId, TRANSCRIBE_MODEL, false);
 }
 
-export async function requestAudioVerification(audio, lang, log = []) {
-  const result = await requestAzureTranscription(audio, lang, [], log, null, AUDIO_REVIEW_MODEL, true);
+export async function requestAudioVerification(audio, lang, log = [], signal) {
+  const result = await requestAzureTranscription(audio, lang, [], log, null, AUDIO_REVIEW_MODEL, true, signal);
   return { text: result.rawTranscript.text ?? result.segments.map(s => s.text).join(' '),
     model: AUDIO_REVIEW_MODEL, provider: 'openrouter-azure-zdr', costUsd: result.costUsd,
     ms: log.at(-1)?.ms, requestId: log.at(-1)?.requestId };
 }
 
-async function requestAzureTranscription(audio, lang, terms, log, meetingId, model, secondary) {
+async function requestAzureTranscription(audio, lang, terms, log, meetingId, model, secondary, callerSignal) {
   await assertDataTransfer(secondary ? 'audioVerification' : 'asr', ASR_ENDPOINT, DATA);
+  callerSignal?.throwIfAborted();
+  const timeoutSignal = AbortSignal.timeout(secondary ? 45_000 : 600_000);
   const key = openrouterKey();
   if (!key) throw new Error('OPENROUTER_API_KEY 未設定（也找不到 ~/.config/openrouter/key）');
   const started = Date.now(), phrases = terms.slice(0, MAX_TRANSCRIPTION_PHRASES);
@@ -349,7 +353,7 @@ async function requestAzureTranscription(audio, lang, terms, log, meetingId, mod
     res = await fetch(ASR_ENDPOINT, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(secondary ? 45_000 : 600_000), redirect: 'error',
+      signal: callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal, redirect: 'error',
       body: JSON.stringify({
         model,
         input_audio: { data: audio.toString('base64'), format: 'mp3' },
@@ -378,7 +382,8 @@ async function requestAzureTranscription(audio, lang, terms, log, meetingId, mod
     const failed = { ...entry, ms: Date.now() - started, error: message };
     log.push(failed);
     console.error('[transcribe] failed', JSON.stringify({ meetingId, ...failed }));
-    throw new Error(`${message}（模型 ${model}；音訊 ${audio.length} bytes；術語 ${phrases.length} 個；耗時 ${failed.ms} ms${entry.requestId ? `；request ID ${entry.requestId}` : ''}）${entry.warning ?? ''}`);
+    throw Object.assign(new Error(`${message}（模型 ${model}；音訊 ${audio.length} bytes；術語 ${phrases.length} 個；耗時 ${failed.ms} ms${entry.requestId ? `；request ID ${entry.requestId}` : ''}）${entry.warning ?? ''}`),
+      { remoteOutcomeUnknown: !res || res.ok || res.status >= 500 || res.status === 408 });
   }
 }
 
@@ -585,6 +590,9 @@ async function llm(system, content, opts = {}) {
       return text;
     } catch (e) {
       if (!logged) log.push({ kind, provider: model.provider, model: model.model, label: model.label, effort, ms: Date.now() - started, at: nowIso(), error: String(e.message).slice(0, 200) });
+      if (['summary', 'correct'].includes(kind) && (isTransient(e) || ['TimeoutError', 'AbortError', 'APIConnectionTimeoutError', 'APIConnectionError'].includes(e.name))) {
+        throw Object.assign(e, { remoteOutcomeUnknown: true });
+      }
       if (e.final || attempt >= RETRY.delays.length || !isTransient(e)) throw e;
       await new Promise(r => setTimeout(r, RETRY.delays[attempt]));
     }
@@ -745,9 +753,10 @@ const FOREIGN = /[ᄀ-ᇿ぀-ヺー-ヿ㄰-㆏가-힯]+/g; // kana minus the mid
 export const flagForeignScript = text => text.replace(FOREIGN, (run, at, all) => all.startsWith('【?】', at + run.length) ? run : `${run}【?】`);
 
 // Transcribe, then for Taiwan Chinese convert, correct terms and flag foreign script. Shared by processing and the benchmark.
-async function transcribeClean(m, log, onCorrecting = () => {}, onStage = () => {}) {
-  const { language, segments, rawTranscript } = await transcribe(m, log);
-  await onStage('raw', rawTranscript.segments, { text: rawTranscript.text, language });
+async function transcribeClean(m, log, onCorrecting = () => {}, onStage = () => {}, savedRaw) {
+  const { language, segments, rawTranscript } = savedRaw
+    ? { ...parseTranscription(savedRaw), rawTranscript: savedRaw } : await transcribe(m, log);
+  if (!savedRaw) await onStage('raw', rawTranscript.segments, { text: rawTranscript.text, language });
   const convert = m.lang === 'zh-TW' || (m.lang === 'auto' && /^zh/.test(language ?? ''));
   let segs = segments.map(s => ({ ...s, raw: s.text, text: convert ? toTaiwan(s.text) : s.text }));
   await onStage('normalized', segs);
@@ -941,21 +950,102 @@ function mapSectionSpeakers(cur, sectionId, segments, sections) {
   return { sectionSpeakerMap: maps, segments: segments.map(s => ({ ...s, sectionId, speaker: own[String(s.speaker)] })) };
 }
 
-async function processMeeting(id) {
-  const log = []; // AI usage of this run, saved even when a later step fails
-  const run = { id: randomUUID(), schemaVersion: 1, startedAt: nowIso(), status: 'processing', sections: [], usage: log };
+const readRun = (id, runId) => UUID.test(runId ?? '')
+  ? fsp.readFile(path.join(runFolder(id), `${runId}.json`), 'utf8').then(JSON.parse).catch(e => { if (e.code !== 'ENOENT') throw e; })
+  : Promise.resolve();
+
+const recoveryMessage = '處理已中斷，供應商可能已收到請求。確認後可從本機已保存的階段重試。';
+const summaryInputs = m => createHash('sha256').update(JSON.stringify([m.notes, m.speakers ?? {}, m.segments, m.participants ?? [],
+  m.sections.map(({ id, title, file }) => [id, title, file]), m.lang, m.template, m.instructions, m.outputLang, m.agentId])).digest('hex');
+
+async function recordingHash(id, section) {
+  if (!section?.file || path.basename(section.file) !== section.file) return null;
+  const file = path.join(dir(id), section.file);
+  const stat = await fsp.lstat(file).catch(() => null);
+  if (!stat?.isFile()) return null;
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+const recordingHashes = async m => Object.fromEntries(await Promise.all(m.sections.map(async s => [s.id, await recordingHash(m.id, s)])));
+
+async function reviewMeetingAudio(m, run, log) {
+  const audioHashes = await recordingHashes(m);
+  const transcriptHash = hashTranscript(m.segments);
+  if (run.audioVerification?.transcriptHash === transcriptHash && JSON.stringify(run.audioVerification.audioHashes) === JSON.stringify(audioHashes)) return;
+  const allowed = await assertDataTransfer('audioVerification', ASR_ENDPOINT, DATA).then(() => true, () => false);
+  const approved = (meeting, sectionId) => {
+    const grant = meeting.audioReview?.consent?.[sectionId];
+    return grant?.purpose === 'secondary-asr' && grant.scope?.meetingId === m.id && grant.scope?.sectionId === sectionId
+      && grant.audioHash && grant.audioHash === audioHashes[sectionId] && Date.parse(grant.expiresAt) > Date.now();
+  };
+  const transcribeClip = async (audio, { lang, sectionId, signal }) => {
+    const current = await load(m.id);
+    need(await recordingHash(m.id, sectionsOf(current).find(s => s.id === sectionId)) === audioHashes[sectionId], 409, '錄音已變更');
+    const latest = await load(m.id);
+    need(!latest.deletedAt && approved(latest, sectionId), 403, '此錄音未獲二次 ASR 授權');
+    signal.throwIfAborted();
+    const key = createHash('sha256').update(`${sectionId}:${audioHashes[sectionId]}:${lang}:`).update(audio).digest('hex');
+    run.secondaryClips ??= {};
+    if (run.secondaryClips[key]) return run.secondaryClips[key];
+    const result = await requestAudioVerification(audio, lang, log, signal);
+    signal.throwIfAborted();
+    run.secondaryClips[key] = result;
+    await saveRun(m.id, run);
+    return result;
+  };
+  const verification = await verifyMeetingAudio({ segments: m.segments, sections: m.sections, directory: dir(m.id), lang: m.lang },
+    allowed && m.sections.some(s => approved(m, s.id)) ? { transcribeClip } : {});
+  run.audioVerification = { ...verification, meetingId: m.id, runId: run.id, transcriptHash, audioHashes };
+}
+
+async function publishRun(id, run) {
+  await update(id, cur => {
+    if (cur.activeRunId !== run.id) return {};
+    const { summary, summaryBy, validation, speakerHints } = run;
+    return { summary, summaryBy, validation, summaryRunId: run.id, speakerHints: speakerHints ?? [], audioVerification: run.audioVerification,
+      actions: parseActions(summary, cur.actions), status: 'done', error: null, activeRunId: null,
+      usage: [...(cur.usage ?? []), ...run.usage], summaryStale: summaryInputs(withDefaults(cur)) !== run.summaryInputs };
+  });
+}
+
+export async function recoverInterruptedMeetings() {
+  for (const id of await meetingIds()) {
+    const m = await load(id).catch(() => null);
+    if (!m || (!isBusy(m) && m.status !== 'recovery_required')) continue;
+    const run = await readRun(id, m.activeRunId).catch(() => null);
+    if (run?.status === 'done' && typeof run.summary === 'string') await publishRun(id, run);
+    else if (isBusy(m)) {
+      if (run) await saveRun(id, { ...run, status: 'interrupted' });
+      await update(id, { status: 'recovery_required', error: recoveryMessage });
+    }
+  }
+}
+
+async function processMeeting(id, runId) {
+  let run;
   try {
     let m = withDefaults(await load(id));
+    if (m.activeRunId !== runId) return;
+    run = await readRun(id, runId) ?? { id: runId, schemaVersion: 1, startedAt: nowIso(), sections: [], usage: [] };
+    if (run.status === 'done' && typeof run.summary === 'string') {
+      await publishRun(id, run);
+      return;
+    }
+    const log = run.usage;
+    run.status = 'processing';
     await saveRun(id, run);
     for (const section of m.sections.filter(s => !s.transcribed)) {
       m = withDefaults(await update(id, { status: 'transcribing', error: null }));
-      const stage = { sectionId: section.id, model: TRANSCRIBE_MODEL };
-      run.sections.push(stage);
-      const { language, segments } = await transcribeClean({ ...m, file: section.file }, log,
+      let stage = run.sections.find(s => s.sectionId === section.id && s.file === section.file);
+      if (!stage) { stage = { sectionId: section.id, file: section.file, model: TRANSCRIBE_MODEL }; run.sections.push(stage); }
+      const { language, segments } = stage.corrected ? { language: stage.raw.language, segments: stage.corrected.segments }
+        : await transcribeClean({ ...m, file: section.file }, log,
         () => update(id, { status: 'correcting' }), async (name, snapshot, metadata) => {
           stage[name] = { at: nowIso(), segments: snapshot, ...metadata };
           await saveRun(id, run);
-        });
+        }, stage.raw);
       m = withDefaults(await update(id, cur => {
         const sections = sectionsOf(cur), target = sections.find(s => s.id === section.id);
         if (!target) throw fail(409, '錄音段落已變更');
@@ -966,31 +1056,34 @@ async function processMeeting(id) {
       }));
     }
     m = withDefaults(await update(id, { status: 'summarizing', error: null }));
-    // Speaker hints are optional: a failure there must not fail the meeting.
-    const notesSnapshot = m.notes;
+    const inputs = summaryInputs(m);
+    if (run.summaryInputs !== inputs) { delete run.summaryResult; delete run.audioVerification; }
+    run.summaryInputs = inputs;
     run.transcript = m.segments;
     run.transcriptSources = m.sections.map(({ id, transcriptionRunId }) => ({ sectionId: id, runId: transcriptionRunId ?? null }));
     run.speakers = m.speakers ?? {};
-    const canReview = await assertDataTransfer('audioVerification', ASR_ENDPOINT, DATA).then(() => true, () => false);
-    run.audioVerification = await verifyMeetingAudio({ segments: m.segments, sections: m.sections, directory: dir(id),
-      lang: m.lang, speakers: m.speakers }, canReview ? { transcribeClip: (audio, { lang }) => requestAudioVerification(audio, lang, log) } : {});
+    await reviewMeetingAudio(m, run, log);
     await saveRun(id, run);
-    const [result, speakerHints] = await Promise.all([summarizeWithValidation(m, log), suggestSpeakers(m, log).catch(() => [])]);
-    Object.assign(run, result, { status: 'done', finishedAt: nowIso() });
+    if (!run.summaryResult) {
+      run.summaryResult = await summarizeWithValidation(m, log);
+      await saveRun(id, run);
+    }
+    run.speakerHints ??= await suggestSpeakers(m, log).catch(() => []);
+    Object.assign(run, run.summaryResult, { status: 'done', finishedAt: nowIso() });
     await saveRun(id, run);
-    const { summary, summaryBy, validation } = result;
-    await update(id, cur => ({ summary, summaryBy, validation, summaryRunId: run.id, speakerHints, audioVerification: run.audioVerification,
-      actions: parseActions(summary, cur.actions), status: 'done',
-      summaryStale: cur.notes !== notesSnapshot || JSON.stringify(cur.speakers ?? {}) !== JSON.stringify(run.speakers)
-        || JSON.stringify(withDefaults(cur).segments) !== JSON.stringify(run.transcript) }));
+    await publishRun(id, run);
   } catch (e) {
-    run.status = 'error';
-    run.finishedAt = nowIso();
-    await saveRun(id, run).catch(() => {});
-    await update(id, { status: 'error', error: String(e.message ?? e) }).catch(() => {});
+    const uncertain = !run || run.status === 'done' || e.remoteOutcomeUnknown || ['TimeoutError', 'AbortError'].includes(e.name);
+    const hasCheckpoint = run?.sections.some(s => s.raw) || run?.audioVerification || run?.summaryResult;
+    if (run) {
+      if (run.status !== 'done') { run.status = uncertain ? 'interrupted' : 'error'; run.finishedAt = nowIso(); }
+      await saveRun(id, run).catch(() => {});
+    }
+    await update(id, cur => cur.activeRunId === runId ? {
+      status: uncertain || hasCheckpoint ? 'recovery_required' : 'error', error: uncertain || hasCheckpoint ? recoveryMessage : String(e.message ?? e),
+      ...(uncertain || hasCheckpoint ? {} : { activeRunId: null, usage: [...(cur.usage ?? []), ...run.usage] }),
+    } : {}).catch(() => {});
     console.error('[meeting] failed', JSON.stringify({ meetingId: id, message: String(e.message ?? e) }));
-  } finally {
-    if (log.length) await update(id, cur => ({ usage: [...(cur.usage ?? []), ...log] })).catch(() => {});
   }
 }
 
@@ -1052,8 +1145,14 @@ const db = auth.authStore(DATA);
 // The CSV directory merged with every user's self-maintained profile (D-013).
 const loadPeople = async () => auth.mergePeople((await loadDirectory()).people, (await db.read()).users);
 const view = async (m, user) => {
-  const v = enrich(withDefaults(m), resolver(await loadPeople())), { sectionSpeakerMap, summaryRequests, ...publicV } = v;
-  return { ...publicV, perm: auth.permOf(user, v), access: v.access ?? 'view' };
+  const v = enrich(withDefaults(m), resolver(await loadPeople()));
+  const { sectionSpeakerMap, summaryRequests, audioReview, activeRunId, ...publicV } = v;
+  const perm = auth.permOf(user, v);
+  const verification = v.audioVerification;
+  const audioReviewRequired = !!verification && (v.summaryStale
+    || gateFlags(v, { audioHashes: verification.audioHashes }).length > 0
+    || gateFlags(v, { audioHashes: await recordingHashes(v) }).length > 0);
+  return { ...publicV, audioReviewRequired, ...(perm === 'owner' && audioReview && { audioReview }), perm, access: v.access ?? 'view' };
 };
 
 async function loadAll() {
@@ -1172,9 +1271,10 @@ async function create(req, url, user) {
       access: auth.ACCESS.includes(url.searchParams.get('access')) ? url.searchParams.get('access') : 'view',
       agentId: cleanAgentId(url.searchParams.get('agentId')), grants: [], comments: [] };
   }
+  if (!jsonBody) m.activeRunId = randomUUID();
   await save(m);
   await learnTerms(parseTerms(m.glossary), `meeting:${id}`, user.id);
-  if (!jsonBody) processMeeting(id);
+  if (!jsonBody) processMeeting(id, m.activeRunId);
   const { sectionSpeakerMap, ...publicM } = m;
   return publicM;
 }
@@ -1830,6 +1930,49 @@ async function route(req, res) {
     need(UUID.test(runId), 400, '處理紀錄 ID 格式錯誤');
     return send(res, 200, JSON.parse(await fsp.readFile(path.join(runFolder(id), `${runId}.json`), 'utf8')));
   }
+  if (action === 'audio-review' && ['PUT', 'DELETE'].includes(req.method)) {
+    need(perm === 'owner', 403, '只有擁有者能審核錄音');
+    const [, , , , , kind, target, extra] = url.pathname.split('/');
+    const body = req.method === 'PUT' ? await readJson(req) : {};
+    need(!extra && body && typeof body === 'object' && !Array.isArray(body), 400, '音訊複核格式錯誤');
+    const updated = await update(id, async cur => {
+      const actor = (await db.read()).users.find(u => u.id === user.id);
+      need(!cur.deletedAt && auth.permOf(actor, cur) === 'owner', 403, '只有擁有者能審核錄音');
+      const identity = { userId: actor.id, at: nowIso() }, meeting = withDefaults(cur);
+      if (kind === 'consent' || kind === 'sections') {
+        const section = meeting.sections.find(s => s.id === target);
+        need(section, 404, '找不到錄音段落');
+        const args = { ...identity, sectionId: target };
+        if (kind === 'consent' && (req.method === 'DELETE' || body.revoke === true)) return revokeConsent(meeting, args);
+        need(!isBusy(cur), 409, '處理中，請稍候');
+        if (req.method === 'DELETE' || body.revoke === true) return revokeSectionApproval(meeting, args);
+        const audioHash = await recordingHash(id, section);
+        need(audioHash, 409, '錄音檔已不存在');
+        if (kind === 'consent') {
+          const { approvalRef, expiresAt } = body;
+          need(typeof approvalRef === 'string' && approvalRef.trim() && approvalRef.length <= 500
+            && typeof expiresAt === 'string' && Date.parse(expiresAt) > Date.now(), 400, '需要二次 ASR 的明確授權來源與有效期限');
+          return grantConsent(meeting, { ...args, audioHash, approvalRef: approvalRef.trim(), expiresAt });
+        }
+        need(typeof meeting.summaryRunId === 'string' && body.expectedRunId === meeting.summaryRunId
+          && meeting.audioVerification?.runId === body.expectedRunId && !meeting.summaryStale
+          && meeting.audioVerification.transcriptHash === hashTranscript(meeting.segments)
+          && meeting.audioVerification.audioHashes?.[target] === audioHash, 409, '複核內容已變更，請重新產生摘要');
+        return bindSectionApproval(meeting, { ...args, audioHash, expectedRunId: body.expectedRunId });
+      }
+      need(req.method === 'PUT' && kind === 'targets' && /^\d{1,5}$/.test(target ?? ''), 404, '找不到複核片段');
+      need(!isBusy(cur), 409, '處理中，請稍候');
+      const index = Number(target), verification = meeting.audioVerification;
+      const evidence = verification?.targets?.find(t => t.index === index);
+      need(evidence && body.expectedRunId === meeting.summaryRunId && body.expectedRunId === verification.runId
+        && verification.transcriptHash === hashTranscript(meeting.segments), 409, '音訊複核版本已變更');
+      const audioHash = await recordingHash(id, meeting.sections.find(s => s.id === evidence.sectionId));
+      need(audioHash && audioHash === verification.audioHashes?.[evidence.sectionId], 409, '錄音版本已變更');
+      const decision = { confirm: 'confirmed', reject: 'rejected', correct: 'corrected' }[body.decision];
+      return decideTarget(meeting, { ...identity, index, decision, text: body.text, expectedRunId: body.expectedRunId, audioHash });
+    });
+    return send(res, 200, await view(updated, user));
+  }
   if (action === 'diagram' && req.method === 'POST') {
     const png = await generateMeetingDiagram(id, user, m, await readJson(req));
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -1978,31 +2121,45 @@ async function route(req, res) {
     const key = req.headers['idempotency-key'];
     if (key !== undefined && !UUID.test(String(key))) throw fail(400, 'Idempotency-Key 必須是 UUID');
     const requestId = key && `${user.id}:${key.toLowerCase()}`;
-    const digest = requestId && createHash('sha256').update(JSON.stringify([settings, retranscribe === true])).digest('hex');
+    const digest = createHash('sha256').update(JSON.stringify([settings, retranscribe === true])).digest('hex');
     let replay = false;
     const updated = await update(id, cur => {
+      need(!cur.deletedAt && auth.rank(auth.permOf(user, cur)) >= auth.rank('edit'), 403, '沒有編輯權限');
       const requests = cur.summaryRequests ?? {};
-      if (requestId && Object.hasOwn(requests, requestId)) {
-        need(requests[requestId] === digest, 409, '同一個 Idempotency-Key 已用於不同摘要設定');
-        replay = true;
-        return {};
+      const prior = requestId && requests[requestId];
+      if (prior) {
+        need((prior.digest ?? prior) === digest, 409, '同一個 Idempotency-Key 已用於不同摘要設定');
+        if (cur.status !== 'recovery_required' || body.confirmRecovery !== true || (prior.runId && prior.runId !== cur.activeRunId)) {
+          replay = true;
+          return {};
+        }
       }
       if (isBusy(cur)) throw fail(409, '處理中，請稍候');
       const sections = sectionsOf(cur);
       if (!sections.length) throw fail(400, '沒有錄音段落，無法摘要');
+      if (cur.status === 'recovery_required') {
+        need(body.confirmRecovery === true, 409, recoveryMessage);
+        const runId = cur.activeRunId ?? randomUUID();
+        return { activeRunId: runId, ...(requestId && { summaryRequests: { ...requests, [requestId]: { runId, digest } } }),
+          status: sections.some(s => !s.transcribed) ? 'transcribing' : 'summarizing', error: null };
+      }
+      need(body.confirmRecovery !== true, 409, '目前沒有需要復原的工作');
       const next = retranscribe === true ? sections.map(s => ({ ...s, transcribed: false })) : sections;
-      return { ...settings, ...(requestId && { summaryRequests: { ...requests, [requestId]: digest } }),
+      const runId = randomUUID();
+      return { ...settings, activeRunId: runId, ...(requestId && { summaryRequests: { ...requests, [requestId]: { runId, digest } } }),
         sections: next, ...(retranscribe === true && { segments: [], language: null, speakerHints: [], summaryStale: !!cur.summary }),
         status: next.some(s => !s.transcribed) ? 'transcribing' : 'summarizing', error: null };
     });
-    if (!replay) processMeeting(id);
+    if (!replay) processMeeting(id, updated.activeRunId);
     return send(res, replay && !isBusy(updated) ? 200 : 202, await view(updated, user));
   }
   send(res, 405, { error: 'method not allowed' });
 }
 
-export const server = http.createServer((req, res) =>
-  route(req, res).catch(e => {
+let initializing = false;
+export const server = http.createServer((req, res) => initializing
+  ? send(res, 503, { error: '服務正在復原，請稍候' })
+  : route(req, res).catch(e => {
     if (res.headersSent) return res.destroy();
     send(res, e.code === 'ENOENT' ? 404 : e.status ?? (e instanceof SyntaxError ? 400 : 500), { error: e.message });
   }));
@@ -2013,13 +2170,16 @@ if (import.meta.main && process.argv.includes('--debug-transcription')) {
   process.exitCode = report.ok ? 0 : 1;
 } else if (import.meta.main) {
   const port = Number(process.env.PORT ?? 3000);
+  initializing = true;
+  // Reserve the local address before touching persisted jobs. A second launch on the same port cannot recover the live worker's jobs.
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
   const moved = await migrateLayout();
   if (moved) console.log(`moved ${moved} meeting folder(s) into data/<YYYY-MM-DD>/`);
   const purged = await purgeExpired();
   if (purged) console.log(`purged ${purged} meeting(s) from the trash after ${TRASH_DAYS} days`);
-  // Bind to localhost only (D-008, D-013): accounts exist, but there is no TLS or hardening for network exposure.
-  server.listen(port, '127.0.0.1', async () => {
-    console.log(`notion-meetings v${pkg.version}  http://localhost:${port}  (data: ${DATA})`);
-    if (await llmKeyMissing().catch(() => false)) console.warn('警告：預設模型沒有 LLM 金鑰，摘要會失敗。請改用 npm run start:magpie 或 npm run start:litellm，或在管理後台為模型設定金鑰。');
-  });
+  await recoverInterruptedMeetings();
+  initializing = false;
+  console.log(`notion-meetings v${pkg.version}  http://localhost:${port}  (data: ${DATA})`);
+  if (await llmKeyMissing().catch(() => false)) console.warn('警告：預設模型沒有 LLM 金鑰，摘要會失敗。請改用 npm run start:magpie 或在管理後台為模型設定金鑰。');
 }

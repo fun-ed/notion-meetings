@@ -22,12 +22,17 @@
 //   capture:     mise exec -- node eval/audio-benchmark.mjs --capture-diff eval/fixtures/capture-diff-cases.json
 //   verify:      mise exec -- node eval/audio-benchmark.mjs --verify-fixtures eval/fixtures/verify-cases.json --simulated
 //   archives:    mise exec -- node eval/audio-benchmark.mjs --verify-dir data        # PENDING until audio-verification.js lands
-//   actual:      mise exec -- node eval/audio-benchmark.mjs --verify-dir <authorized-corpus> --mode actual
-//                # needs server.js export requestAudioVerification + per-case secondary approval
+//   actual:      mise exec -- node eval/audio-benchmark.mjs --verify-dir <authorized-corpus> --mode actual \
+//                --corpus-manifest eval/real/corpus-manifest.json --secondary-approval 'V1E-… 批准'
+//                # needs server.js export requestAudioVerification + run-level approval string AND
+//                # per-record consent: the manifest must be optedIn, and every section file must match a
+//                # manifest case by realpath + SHA256 with unexpired explicit secondaryVerification consent
+//                # (azure-only ZDR, no fallbacks). Any fault stops before the engine runs — no network.
 //   preflight:   cp eval/real-corpus-manifest.example.json eval/real/corpus-manifest.json  # fill authorized corpus first
 //                mise exec -- node eval/audio-benchmark.mjs --preflight eval/real/corpus-manifest.json
 //
 // raw transcripts never print by default; --include-raw adds per-segment text to the JSON report only.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -39,6 +44,77 @@ import { normText, normTermMatch, aggregate } from './benchmark.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const exec = promisify(execFile);
+
+// ---- secondary consent grant (per-record; the CLI --secondary-approval string alone never authorizes) ----
+// mode actual wires a REAL provider callback. Before any network happens, every section file the engine
+// may clip from must be covered by an opted-in corpus-manifest case whose resolved file matches the section
+// file exactly (realpath + SHA256) and whose consent explicitly approves secondary verification on
+// azure-only ZDR with no fallbacks, unexpired. The approval string is still required — it is the operator's
+// run-level acknowledgement, not the per-record grant.
+
+async function sha256File(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+const datedSecondaryConsent = consent => typeof consent?.expires === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(consent.expires)
+  && Number.isFinite(Date.parse(consent.expires)) && consentIssues(consent).length === 0;
+
+function consentIssues(consent) {
+  const out = [];
+  if (!(typeof consent?.record === 'string' && /(ticket|approval|批准|授權|同意|\bV1E-\d+|https?:\/\/)/i.test(consent.record ?? '')))
+    out.push('consent.record 需要明確授權依據（ticket、連結或批准紀錄）');
+  if (!(typeof consent?.scope === 'string' && consent.scope.includes('azure'))) out.push('consent.scope 必須明示 Azure ZDR 範圍');
+  if (consent?.secondaryVerification !== true) out.push('consent.secondaryVerification 必須是 true：二次驗證是另一個真實模型請求，需要獨立同意');
+  if (!(consent?.expires == null || (typeof consent.expires === 'string' && consent.expires >= new Date().toISOString().slice(0, 10))))
+    out.push('consent.expires 已過期或格式不是日期');
+  return out;
+}
+
+// Validate the consent grant for every section file of a meeting dir against the manifest.
+// Returns [] when granted; otherwise the fault list — caller must treat any fault as fatal before the network.
+export async function secondaryGrantIssues(manifestFile, meetingDir, sections) {
+  let manifest;
+  try {
+    manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf8'));
+  } catch {
+    return [`無法讀取 corpus manifest：${manifestFile}`];
+  }
+  if (manifest.optedIn !== true) return ['corpus manifest optedIn 不是 true：整個語料庫未批准'];
+  const cases = Array.isArray(manifest.cases) ? manifest.cases : [];
+  const baseDir = path.dirname(path.resolve(manifestFile));
+  const faults = [];
+  for (const section of sections) {
+    const sectionPath = path.resolve(meetingDir, section.file);
+    const real = await fsp.realpath(sectionPath).catch(() => null);
+    if (!real) { faults.push(`section ${section.id ?? section.file} 音訊檔不存在或無法讀取`); continue; }
+    const hash = await sha256File(real);
+    let fileMatch = null, hashMismatch = false;
+    for (const c of cases) {
+      if (typeof c?.audio !== 'string' || !c.audio) continue;
+      const caseReal = await fsp.realpath(path.resolve(baseDir, c.audio)).catch(() => null);
+      if (caseReal !== real) continue;
+      if (typeof c.sha256 !== 'string' || c.sha256.toLowerCase() !== hash) { hashMismatch = true; continue; }
+      fileMatch = fileMatch ?? c;
+      if (datedSecondaryConsent(c.consent) && c.authorizedProvider?.zdr === true &&
+          JSON.stringify(c.authorizedProvider?.only ?? []) === JSON.stringify(['azure']) &&
+          c.authorizedProvider?.allow_fallbacks === false) { fileMatch = c; break; }
+    }
+    if (!fileMatch) {
+      faults.push(hashMismatch
+        ? `section ${section.id ?? section.file} 的 SHA256 與 manifest 記錄不符（檔案在同意後被改動）`
+        : `section ${section.id ?? section.file} 沒有 manifest case 的 realpath/SHA256 相符記錄`);
+      continue;
+    }
+    for (const ci of consentIssues(fileMatch.consent)) faults.push(`case ${fileMatch.id ?? '?'}：${ci}`);
+    if (!datedSecondaryConsent(fileMatch.consent)) faults.push(`case ${fileMatch.id ?? '?'}：二次 ASR 需要明確的有效期限與用途`);
+    const p = fileMatch.authorizedProvider ?? {};
+    if (!(p.zdr === true && JSON.stringify(p.only ?? []) === JSON.stringify(['azure']) && p.allow_fallbacks === false))
+      faults.push(`case ${fileMatch.id ?? '?'}：authorizedProvider 必須是 azure-only ZDR 且禁止 fallback`);
+  }
+  return faults;
+}
 
 // ---- capture comparison (transcript evaluation; ASR accuracy stays in benchmark.mjs) ----
 
@@ -248,6 +324,20 @@ export async function verifyCase(meetingDir, opts = {}) {
     return { ...base, meeting: built.meeting, provenance: 'PENDING',
       note: 'mode actual 需要 --secondary-approval 明示授權（獨立於主要轉錄批准的二次模型批准）' };
   }
+  // consent gate second, still before the engine runs: actual mode requires an opted-in corpus manifest
+  // covering EVERY section file by realpath + SHA256, with unexpired explicit secondary verification consent
+  // (azure-only ZDR, no fallbacks). Any fault stops here — no engine run, no network.
+  if (opts.mode === 'actual') {
+    if (!opts.corpusManifest) {
+      return { ...base, meeting: built.meeting, provenance: 'PENDING',
+        note: 'mode actual 需要 --corpus-manifest 指向 opted-in 語料清單；--secondary-approval 字串本身不是逐筆授權' };
+    }
+    const grantFaults = await secondaryGrantIssues(opts.corpusManifest, meetingDir, built.input.sections);
+    if (grantFaults.length) {
+      return { ...base, meeting: built.meeting, provenance: 'PENDING',
+        note: `二次驗證同意不符，未執行引擎、未連線：${grantFaults.slice(0, 3).join('；')}${grantFaults.length > 3 ? ` 等 ${grantFaults.length} 項` : ''}` };
+    }
+  }
   const verifier = await loadVerifier();
   const verify = opts.deps?.verifyMeetingAudio ?? verifier.verifyMeetingAudio;
   if (!verify) {
@@ -269,12 +359,17 @@ export async function verifyCase(meetingDir, opts = {}) {
       return { ...base, meeting: built.meeting, provenance: 'PENDING',
         note: 'server.js 尚未匯出 requestAudioVerification（等 main 合併）；actual 無 transcribeClip 來源' };
     }
-    engineDeps.transcribeClip = async (audio, { lang } = {}) => {
+    engineDeps.transcribeClip = async (audio, { lang, sectionId, signal } = {}) => {
+      const section = built.input.sections.find(s => s.id === sectionId) ?? (sectionId == null && built.input.sections.length === 1 ? built.input.sections[0] : null);
+      if (!section || (await secondaryGrantIssues(opts.corpusManifest, meetingDir, [section])).length) {
+        throw new Error('錄音的二次驗證授權已變更');
+      }
+      signal?.throwIfAborted();
       callbackStats.attempts++;
       const log = [];
       const started = Date.now();
       try {
-        return await requestAudioVerification(audio, lang ?? built.input.lang, log);
+        return await requestAudioVerification(audio, lang ?? built.input.lang, log, signal);
       } finally {
         callbackStats.ms.push(Date.now() - started);
         for (const e of log) if (Number.isFinite(e?.costUsd)) { callbackStats.costUsd += e.costUsd; callbackStats.costSamples++; }
@@ -412,14 +507,7 @@ export async function validateCorpusCase(c, baseDir, probe = probeSeconds) {
   }
   const cov = Array.isArray(c.coverage) ? c.coverage : [];
   for (const label of CORPUS_COVERAGE) need(cov.includes(label), `coverage 缺少 ${label}`);
-  const consent = c.consent ?? {};
-  need(typeof consent.record === 'string' && /(ticket|approval|批准|授權|同意|\bV1E-\d+|https?:\/\/)/i.test(consent.record ?? ''),
-    'consent.record 需要明確授權依據（ticket、連結或批准紀錄）');
-  need(typeof consent.scope === 'string' && consent.scope.includes('azure'), 'consent.scope 必須明示 Azure ZDR 範圍');
-  need(consent.secondaryVerification === true,
-    'consent.secondaryVerification 必須是 true：二次驗證是另一個真實模型請求，需要獨立於主要轉錄的明示同意');
-  need(consent.expires == null || (typeof consent.expires === 'string' && consent.expires >= new Date().toISOString().slice(0, 10)),
-    'consent.expires 已過期或格式不是日期');
+  for (const ci of consentIssues(c.consent)) issues.push(ci);
   const provider = c.authorizedProvider ?? {};
   need(provider.zdr === true && JSON.stringify(provider.only ?? []) === JSON.stringify(['azure']) && provider.allow_fallbacks === false,
     'authorizedProvider 必須是 azure-only ZDR 且禁止 fallback');
@@ -473,7 +561,7 @@ export function formatAudioReport(report) {
 
 function parseArgs(argv) {
   const args = { captureDiff: null, verifyDir: null, verifyMeeting: null, verifyFixtures: null, preflight: null,
-    audioFile: null, out: null, includeRaw: false, simulated: false, mode: 'pending', secondaryApproval: null };
+    audioFile: null, out: null, includeRaw: false, simulated: false, mode: 'pending', secondaryApproval: null, corpusManifest: null };
   for (let i = 2; i < argv.length; i++) {
     const v = argv[i];
     if (v === '--capture-diff') args.captureDiff = argv[++i];
@@ -487,6 +575,7 @@ function parseArgs(argv) {
     else if (v === '--simulated') args.simulated = true;
     else if (v === '--mode') args.mode = argv[++i];
     else if (v === '--secondary-approval') args.secondaryApproval = argv[++i];
+    else if (v === '--corpus-manifest') args.corpusManifest = argv[++i];
     else throw new Error(`未知參數 ${v}`);
   }
   if (!['pending', 'actual'].includes(args.mode)) throw new Error('--mode 必須是 pending|actual');
@@ -507,7 +596,7 @@ export async function runAudioBenchmark(args, deps = {}) {
     const dirs = args.verifyMeeting ? [path.resolve(args.verifyMeeting)] : await discoverMeetingDirs(path.resolve(args.verifyDir));
     const rows = [];
     for (const d of dirs) rows.push(await verifyCase(d, { audioFile: args.audioFile, deps: deps.verifyDeps,
-      includeRaw: args.includeRaw, mode: args.mode, secondaryApproval: args.secondaryApproval }));
+      includeRaw: args.includeRaw, mode: args.mode, secondaryApproval: args.secondaryApproval, corpusManifest: args.corpusManifest }));
     sections['evidence-verification'] = [...(sections['evidence-verification'] ?? []), ...rows];
   }
   if (args.preflight) {

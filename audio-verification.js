@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import * as OpenCC from 'opencc-js';
 
 export const AUDIO_VERIFICATION_STATUSES = Object.freeze({
   AGREEMENT: 'agreement',
@@ -28,6 +29,7 @@ const execFileAsync = promisify(execFile);
 const FFMPEG = 'ffmpeg';
 const MAX_CLIP_SECONDS = 120;
 const MAX_PAD_SECONDS = 10;
+const toTraditional = OpenCC.Converter({ from: 'cn', to: 'tw' });
 
 const normalize = s => String(s ?? '').normalize('NFKC');
 const compact = s => normalize(s).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -364,7 +366,8 @@ function finalize(result) {
     budget: result.budget,
   };
   result.summary = summary;
-  if (!summary.risky) result.status = AUDIO_VERIFICATION_STATUSES.NOT_REQUIRED;
+  if (result.problems?.length) result.status = AUDIO_VERIFICATION_STATUSES.NEEDS_REVIEW;
+  else if (!summary.risky) result.status = AUDIO_VERIFICATION_STATUSES.NOT_REQUIRED;
   else if (!result.callbackMissing && summary.pending === summary.risky && !summary.attempted && !summary.invalid) result.status = AUDIO_VERIFICATION_STATUSES.PENDING;
   else if (result.callbackMissing && summary.pending && !summary.needsReview && !summary.invalid) result.status = AUDIO_VERIFICATION_STATUSES.PENDING;
   else if (summary.needsReview || summary.invalid || summary.unverified || summary.pending) result.status = AUDIO_VERIFICATION_STATUSES.NEEDS_REVIEW;
@@ -373,12 +376,17 @@ function finalize(result) {
 }
 
 async function transcribeClipWithTimeout(callback, audio, options, timeoutMs) {
+  const controller = new AbortController();
   let timer = null;
   try {
     return await Promise.race([
-      Promise.resolve().then(() => callback(audio, options)),
+      Promise.resolve().then(() => callback(audio, { ...options, signal: controller.signal })),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`第二語音辨識逾時（${timeoutMs} ms）`)), timeoutMs);
+        timer = setTimeout(() => {
+          const error = new Error(`第二語音辨識逾時（${timeoutMs} ms）`);
+          controller.abort(error);
+          reject(error);
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -477,8 +485,9 @@ export async function verifyMeetingAudio(input = {}, deps = {}) {
 
   const analyzed = segments.map(segment => {
     const primary = segment.raw || segment.text;
-    const features = extractVerificationFeatures(primary);
-    return { segment, primary, features, risk: featureRiskScore(features) };
+    const features = extractVerificationFeatures(toTraditional(primary));
+    const displayRisk = primary === segment.text ? 0 : featureRiskScore(extractVerificationFeatures(toTraditional(segment.text)));
+    return { segment, primary, features, risk: Math.max(featureRiskScore(features), displayRisk) };
   });
   const risky = analyzed.filter(x => x.risk > 0);
   const result = {
@@ -593,7 +602,12 @@ export async function verifyMeetingAudio(input = {}, deps = {}) {
         };
         const secondary = await transcribeClipWithTimeout(d.transcribeClip, audio, options, d.timeoutMs);
         const secondaryText = String(secondary?.text ?? '').trim();
-        const comparison = { ...compareVerificationFeatures(primary, secondaryText), secondaryText };
+        const comparison = { ...compareVerificationFeatures(toTraditional(primary), toTraditional(secondaryText)), secondaryText };
+        if (comparison.agreement && primary !== segment.text) {
+          const displayed = compareVerificationFeatures(toTraditional(segment.text), toTraditional(secondaryText));
+          comparison.agreement = displayed.agreement;
+          comparison.mismatches = displayed.mismatches;
+        }
         finish(comparison.agreement ? 'agreement' : 'needs_review', comparison, null, secondary ?? null);
       } catch (e) {
         finish('needs_review', null, `第二語音辨識失敗：${String(e.message ?? e).slice(0, 200)}`);

@@ -214,16 +214,18 @@ test('callback errors are isolated per segment and never throw away the run', as
 });
 
 test('callback timeout is structured needs_review evidence', async () => {
+  let dispatchedSignal;
   const result = await verifyMeetingAudio(inputFor([
     { start: 1, end: 2, speaker: 0, sectionId: 'one', text: '全部都完成', raw: '全部都完成' },
   ]), {
     tmpdir: tmpRoot,
     timeoutMs: 20,
-    transcribeClip: () => new Promise(() => {}),
+    transcribeClip: (_audio, { signal }) => { dispatchedSignal = signal; return new Promise(() => {}); },
   });
   assert.equal(result.status, AUDIO_VERIFICATION_STATUSES.NEEDS_REVIEW);
   assert.equal(result.targets[0].status, 'needs_review');
   assert.match(result.targets[0].error, /逾時/);
+  assert.equal(dispatchedSignal.aborted, true);
 });
 
 test('missing transcribeClip returns pending when risks exist, even beyond budget', async () => {

@@ -40,6 +40,10 @@
 | MAI-Transcribe 2.5＋術語＋OpenCC | Magpie 校對與摘要 | OpenRouter Azure ZDR | 45/45 | 44/45 | 3/3、9/9 | 兩組端到端回歸通過，簡體字 0 | D-032 |
 | MAI-Transcribe 2.5＋術語，原始輸出 | — | OpenRouter Azure ZDR | 44/45 | 41/45 | 3/3、9/9 | 同一組音檔跑兩輪，分數相同 | D-032 |
 | MAI-Transcribe 2＋術語，原始輸出 | — | OpenRouter Azure ZDR | 42/45 | 39/45 | 3/3、9/9 | 與 2.5 同批測試，兩輪分數相同 | D-032 |
+| MAI-Transcribe 2.5，無術語提示 | — | OpenRouter Azure ZDR | 39/45 | 25/45 | 3/3、9/9 | 各五次中位數 | [Phase 4](2026-12-11-release-asr-comparison.md) |
+| MAI-Transcribe 2，無術語提示 | — | OpenRouter Azure ZDR | 36/45 | 26/45 | 3/3、9/9 | 各五次中位數 | 同上 |
+| Nemotron 3.5，無術語提示 | — | OpenRouter DeepInfra BF16 ZDR | 26/45 | 9/45 | 未回傳 | 各五次中位數，合成音檔限定 | 同上 |
+| Cohere Transcribe 2，無術語提示 | — | OpenRouter Cohere | 35/45 | 18/45 | 未回傳 | 各五次中位數，合成音檔限定 | 同上 |
 | MAI-Transcribe 2＋術語＋OpenCC＋知識檔別名＋diff 驗證 | Opus 5.5 | magpie | 45/45 | 41～44/45 | 3/3、9/9 | D-032 之前的預設（D-025）；同一份 MAI 輸出比較校對：新 43～44、舊 42～43 | [2026-10-22](2026-10-22-team-knowledge-correction.md) |
 | MAI-Transcribe 2＋術語＋OpenCC | Opus 5.5 | magpie | 45/45 | 40～45/45 | 3/3、9/9 | D-025 之前的預設 | [2026-10-20](2026-10-20-stt-evaluation.md)、各版 CHANGELOG |
 | 同上 | Opus 5.5 | 公司 LiteLLM | 45/45 | 42/45 | 3/3、9/9 | 通過，比 magpie 快 | [LiteLLM](2026-10-21-litellm.md) |
