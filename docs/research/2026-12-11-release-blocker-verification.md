@@ -2,6 +2,23 @@
 
 **NO-GO。** 預設 Magpie 路由重測通過。嚴苛合成音檔仍重現 EKS 範圍誤讀，真人會議、回聽及實際 Notion 頁驗收維持 PENDING。正式轉錄使用 MAI 2.5，二次 ASR 使用 MAI 2，兩者均限定 Azure ZDR 並關閉 fallback。
 
+## Feature Freeze 與 UAT
+
+驗收候選版為 `df11e68`。保留 227／227 項自動化測試的基線、既有 benchmark、失敗案例及歷史報告。候選版使用 MAI Transcribe 2.5、MAI 2、Azure-only ZDR 及 Claude Opus 5.5。驗收範圍限獲授權的錄音與專用 Notion 測試頁，發版判定為 **NO-GO**。
+
+| 驗收項目 | 狀態 | 待取得或核對的證據 |
+|---|---|---|
+| 30 分鐘真人會議 | PENDING | 獲授權的錄音、原音對照及人工複核紀錄。 |
+| 60 分鐘真人會議 | PENDING | 獲授權的錄音、原音對照及人工複核紀錄。 |
+| 120 分鐘真人會議 | PENDING | 獲授權的錄音、原音對照及人工複核紀錄。 |
+| 人工複核與 Verified | PENDING | 由擁有者回聽並修訂上游 ASR 誤讀，核對未確認的高風險決策顯示「待人工確認」、匯出被擋、修訂使舊摘要過期，以及新摘要指向正確音訊。既有介面及 API 測試已覆蓋相關流程。 |
+| EKS／Karpenter 範圍誤讀 | FAIL | 固定及實際合成測試已重現原音沒有的「都」。Transcript Faithfulness 的 PASS 不影響 Audio Faithfulness 判定。 |
+| Notion 實頁 | PENDING | 在專用頁核對首次寫入、相同內容重送、失敗後重試及更新。保留 PATCH 前後指紋，驗證手動編輯受保護、未知結果先對帳才恢復，並核對回復後的專屬內容和範圍外區塊。 |
+
+真人會議逐場記錄實際長度、核准範圍、操作阻礙、開始與完成時間、分階段延遲及服務商回報的費用。人工複核另記回聽與修訂所花時間、片段數及剩餘問題。遇到錯誤記錄恢復方式、恢復時間及是否重複外送或寫入。缺少費用或真人量測的欄位填 PENDING 或未回報。
+
+Notion API 未提供頁級原子 compare-and-swap。精確範圍比對可偵測部分衝突，人工編輯仍可能落在讀取與寫入之間。需回退時先暫停匯出，保留本機資料、快照及日誌。在獨立資料副本驗證回退版本，舊版 Notion CLI 保持停用。實頁回復前先對帳，取得頁面擁有者確認後只還原專屬範圍並比對雜湊。 [Rollback Runbook](../audio-grounded-meeting-intelligence.md#rollback-與限制)
+
 ## Actual API
 
 | 狀態 | 執行證據 |

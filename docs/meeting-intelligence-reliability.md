@@ -47,6 +47,8 @@ mise exec -- node scripts/export-notion.js --snapshot "$meeting_json" --page "$n
 
 寫入意圖、寫前頁面和內容雜湊保存在 `DATA_DIR/notion-export/`。結果不明時，讀回預期內容可確認已套用。若仍是寫前內容，保持待對帳，因為舊請求可能晚到。要以 `--resolve --outcome external` 結案，先由頁面擁有者修改專屬範圍，使舊請求的比對內容失效，再提供日誌指紋與讀回雜湊。工具也會拒絕還原可能使該舊請求再次匹配的內容。一般外部編輯可用 `--adopt --readback-hash` 將核對過的內容認領為新基準。兩個指令會讀取 Notion 並更新本機日誌。 [Phase 4.1 回退與資料保存](audio-grounded-meeting-intelligence.md)
 
+Notion API 未提供頁級原子 compare-and-swap。專屬範圍的精確比對能拒絕部分衝突，頁面讀取後到寫入完成前，仍可能遇到人工並行編輯。驗收與回復都須讀回確認專屬範圍及範圍外內容。
+
 ## 回退
 
 1. 停止目前版本的本機服務，保留 `DATA_DIR` 的一致備份與處理歷程。確認沒有執行中的工作再切換。

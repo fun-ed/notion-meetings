@@ -6,6 +6,7 @@
 
 - 預設轉錄模型升級為 `microsoft/mai-transcribe-2.5`（D-032）。兩組合成音檔通過端到端回歸，乾淨音檔命中 45/45 個術語，嚴苛音檔命中 44/45。兩組講者一致性都是 9/9，簡體字都是 0。
 - 新增獨立 ASR 與摘要評測、摘要語意檢查與逐字稿證據、會議處理歷程、Azure-only ZDR 路由、摘要請求重送防護與手動 Notion 匯出。TCP 術語可在本機從四個 repo 擷取候選並對齊已核准的別名。[驗證報告](docs/research/meeting-intelligence-reliability-verification.md)
+- Phase 4.1 的 Notion 匯出以精確比對與日誌保護專屬範圍。Notion API 未提供頁級原子 compare-and-swap，人工編輯仍可能與匯出競爭。真人錄音、回聽與 Notion 實頁驗收維持 PENDING，發版判定為 NO-GO。 [驗收報告](docs/research/2026-12-11-release-blocker-verification.md)
 
 ## 0.15.0（2026-11-19，GMT+8）
 
