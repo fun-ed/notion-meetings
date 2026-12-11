@@ -10,6 +10,8 @@
 
 兩張 PNG 均內嵌 draw.io 圖資料，可預覽或開啟編輯；原生 `.drawio` 主檔也一起保留在 repo。
 
+Phase 3 的 [可編輯架構圖](images/meeting-intelligence-reliability.drawio) 將高風險原音複核連到處理歷史與 Notion 匯出檢查。部署政策與驗收見 [Audio-grounded Meeting Intelligence 交接](audio-grounded-meeting-intelligence.md)。
+
 ## 處理流程
 
 ```text
@@ -285,4 +287,4 @@ MAI／Azure 的 phraseList 實測 200 個成功、201 個回 400（D-003 補充�
 | `ai.json` | 模型設定、Agent 與各用途的模型（`uses`）；缺少的內建項目在讀取時補上（`ai.withBuiltins`） |
 | `secrets.json` | 後台輸入的 LLM API key，依 Endpoint 存；權限 600，不經任何 API 回傳（D-021） |
 | `learned.json` | 團隊術語、benchmark 案例與歷次結果（D-020）；權限 600 |
-| `knowledge.json` | 團隊知識：術語的意思、別名與常見誤聽、流程筆記；手動編輯，每次摘要都帶入（D-024）；術語進 phraseList 與校對，別名進校對（D-025） |
+| `knowledge.json` | 手動維護的團隊術語、別名及流程筆記。依 `scope` 與 `destinations` 決定送往 ASR、摘要或 Magpie 的提示內容。未分類條目保留在本機。 |

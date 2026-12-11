@@ -684,6 +684,41 @@ test('transcription diagnostics: actionable errors, safe logs, real request opti
   }
 });
 
+test('secondary ASR requires separate authorization and sends no vocabulary or fallback', async () => {
+  const { requestAudioVerification } = await import('./server.js');
+  const file = path.join(process.env.DATA_DIR, 'transmission-policy.json');
+  const original = globalThis.fetch, key = process.env.OPENROUTER_API_KEY;
+  let calls = 0;
+  process.env.OPENROUTER_API_KEY = 'synthetic-secondary-key';
+  globalThis.fetch = async (url, options) => {
+    calls++;
+    assert.equal(url, 'https://openrouter.ai/api/v1/audio/transcriptions');
+    assert.equal(options.redirect, 'error');
+    const request = JSON.parse(options.body);
+    assert.equal(request.model, 'microsoft/mai-transcribe-2');
+    assert.deepEqual(request.provider.only, ['azure']);
+    assert.equal(request.provider.zdr, true);
+    assert.equal(request.provider.allow_fallbacks, false);
+    assert.equal(request.provider.options.azure.phraseList, undefined);
+    return new Response(JSON.stringify({ text: '合成音訊', segments: [], usage: { cost: 0.0001 } }));
+  };
+  try {
+    const audio = Buffer.from('synthetic-evidence'), log = [];
+    await assert.rejects(requestAudioVerification(audio, 'zh-TW', log), { status: 403 });
+    assert.equal(calls, 0);
+    fs.writeFileSync(file, JSON.stringify({ audioVerification: ['https://openrouter.ai'] }), { mode: 0o600 });
+    const result = await requestAudioVerification(audio, 'zh-TW', log);
+    assert.equal(result.text, '合成音訊');
+    assert.equal(result.costUsd, 0.0001);
+    assert.equal(log[0].kind, 'audio-verification');
+    assert.equal(calls, 1);
+  } finally {
+    fs.rmSync(file, { force: true });
+    globalThis.fetch = original;
+    process.env.OPENROUTER_API_KEY = key;
+  }
+});
+
 test('admin transcription test returns checks for key, ffmpeg and upstream; never sends a meeting recording', async () => {
   const originalFetch = globalThis.fetch, originalKey = process.env.OPENROUTER_API_KEY;
   const member = client(), anonymous = client();
@@ -924,7 +959,8 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
   const knowledgeFixture = path.join(process.env.DATA_DIR, 'knowledge.json');
   const tcpFixture = path.join(process.env.DATA_DIR, 'tcp-glossary.json');
   const previousKnowledge = fs.existsSync(knowledgeFixture) ? fs.readFileSync(knowledgeFixture) : null;
-  fs.writeFileSync(knowledgeFixture, JSON.stringify({ glossary: [{ term: 'Synthetic Node', aliases: ['synthetic-node'] }] }));
+  fs.writeFileSync(knowledgeFixture, JSON.stringify({ glossary: [{ term: 'Synthetic Node', aliases: ['synthetic-node'],
+    scope: 'external-provider-approved', destinations: ['llm', 'magpie'] }] }));
   fs.writeFileSync(tcpFixture, JSON.stringify({ glossary: [{ term: 'synthetic-node' }, { term: 'unapproved-candidate' }] }));
   globalThis.fetch = async (url, options) => {
     const target = String(url);
@@ -1063,7 +1099,8 @@ test('private review prompts and per-user meeting threads stay isolated and grou
   fixture.speakers = { 0: 'Speaker A' };
   saveLocalMeeting(meeting.id, fixture);
   fs.writeFileSync(path.join(process.env.DATA_DIR, 'knowledge.json'), JSON.stringify({
-    glossary: [{ term: 'SyntheticBackground', meaning: 'Synthetic meaning' }], notes: ['Synthetic background only.'],
+    glossary: [{ term: 'SyntheticBackground', meaning: 'Synthetic meaning', scope: 'external-provider-approved', destinations: ['llm'] }],
+    notes: [{ text: 'Synthetic background only.', scope: 'external-provider-approved', destinations: ['llm'] }],
   }));
 
   const savedEnv = Object.fromEntries(['LLM_PROVIDER', 'OPENAI_BASE_URL', 'OPENAI_API_KEY'].map(k => [k, process.env[k]]));

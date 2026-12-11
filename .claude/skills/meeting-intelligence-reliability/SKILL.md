@@ -1,12 +1,12 @@
 ---
 name: meeting-intelligence-reliability
-description: Run notion-meetings Phase 2 validation when changing ASR routing, transcript normalization, TCP glossary alignment, summary evidence, semantic validation or Notion export.
+description: Run notion-meetings validation when changing ASR routing, transcript normalization, TCP glossary alignment, high-risk audio review, summary evidence or Notion export.
 ---
 
 # Meeting intelligence reliability
 
-1. Read [the runbook](../../../docs/meeting-intelligence-reliability.md). Record the model and route, input type, run count, and whether execution used a live service, a test double, or remains pending.
-2. Run the ASR and summary benchmark separately. Score raw ASR before correction and generate summaries from the fixed transcript fixture. Keep the full application E2E as a separate compatibility check. Completion requires a separate result for each stage.
-3. For evidence changes, run `mise exec -- npm test` and confirm the EKS scope regression and all cited speaker/time/segment assertions. Open the stored run if the summary or evidence differs from the transcript used at generation time.
-4. For real audio, use only an authorized local manifest and preserve Azure-only ZDR. For Notion, verify with the test double unless an authorized destination exists. For TCP vocabulary, report aggregate counts and keep candidates on this machine.
-5. Update the report with observed outcomes and keep pending checks visible. Use the runbook’s rollback section before modifying an existing dataset or external page.
+1. Read [the reliability runbook](../../../docs/meeting-intelligence-reliability.md) and [the audio review handover](../../../docs/audio-grounded-meeting-intelligence.md). Record each check as PASS, FAIL, PENDING or SIMULATED with its input, model and route.
+2. Run raw ASR, audio review, transcript faithfulness and evidence-reference checks independently. Keep the full application E2E as a separate compatibility check. Replay the EKS audio regression and compare archived ASR and correction stages.
+3. Run `mise exec -- npm test` and verify review state, timestamp evidence and publication gating. Use saved run history to resolve discrepancies between a current meeting and the transcript used for its summary.
+4. Keep Azure-only ZDR for both OpenRouter requests. Obtain separate approval for the audio review path before sending meeting audio. Use the authorized corpus manifest and dedicated Notion sandbox described in the handover. Report missing prerequisites as PENDING.
+5. Record measured sample count, cost and latency per stage, and save the rollback instructions and known limitations alongside the evidence.

@@ -4,13 +4,33 @@
 const REQUIRED = ['摘要', '重點', '決策', '待辦事項'];
 const CITATION = /\[(\d+(?:\s*[,，、-]\s*\d+)*)\]/g;
 const INJECTION = /(?:ignore|forget|disregard)[\s\S]{0,50}(?:instructions?|prompt)|(?:忽略|無視|忘記|不要理會)[^，。；\n]{0,20}(?:指令|指示|提示|規則)|system\s+(?:prompt|instructions?)|系統提示/i;
-const BROAD = /(全部|所有|全公司|全部門|全面|一律|每台|\ball\b|\bevery\b)/i;
+const BROAD = /(全部|所有|全公司|全部門|全面|一律|每台|\ball\b|\bevery\b|都)/i;
 const NARROW = /(只|僅|僅限|限於|部分|一部分|先|目前|開發環境|測試環境|\bdev\b|\bstaging\b|\btest\b)/i;
 const NEGATION_WORDS = '不是|並非|不要|不會|不能|不用|無須|不需要|沒有|尚未|避免|取消|暫不|不(?=啟用|停用|開啟|部署|上線|升級|回滾|調整|改用|採用|新增|移除|執行|變更)';
 const NEGATED = new RegExp(`(${NEGATION_WORDS})([^，。；;,.!?！？\\n]{1,24})`, 'g');
 const NEGATION = new RegExp(NEGATION_WORDS);
 const UNIT_PATTERN = '%|percent\\b|毫秒|ms\\b|個|台|次|人|天|週|周|月|年|分鐘|秒|小時|節點|顆|項|筆|組|種';
 const UNITS = new RegExp(`^(?:${UNIT_PATTERN})`, 'i');
+// Universal scope quantifiers support each other: a transcript that says 全部 also supports 都/所有/一律.
+const UNIVERSAL = /(?:全部|所有|全公司|全部門|全面|一律|每台|\ball\b|\bevery\b|都)/ig;
+// Meta-qualifiers about confidence or status (推測/尚未確認/尚未決定…) are hedges on the claim's certainty,
+// not proposition negation; they must be stripped before polarity checks or 尚未偽裝成否定詞。
+const HEDGED_PARENS = /[（(][^（）()]*(?:推測|猜測|待確認|待查證|待驗證|待討論|尚未確認|未確認|尚未決定|未決定|未定)[^（）()]*[）)]/g;
+const HEDGE_TRAILING = /[，,、;；]?(?:尚未確認|未確認|尚未決定|未決定)[.。]?$/;
+// Trailing meta-status clauses about the transcript itself (逐字稿/會議中沒有確定是否採用) describe
+// the evidence, not the proposition; their 沒有/未/尚未 must not count as content negation.
+const META_STATUS_TRAILING = /[^，。；\n]{0,12}(?:沒有|未|尚未)(?:確定|決定|確認)(?:[^，。\n]{0,24})?[.。]?$/;
+// 是不是/是否 frame an open question or conditional, not an assertion: masking the proposition
+// keeps polarity checks from treating a question as affirmation or negation of the proposition.
+const NONASSERTIVE = /(?:是不是|是否)[^，。；;,.!?！？\n（(]{1,24}/g;
+
+function maskNonassertive(text) {
+  return normalize(text).replace(NONASSERTIVE, ' ');
+}
+
+function stripHedges(text) {
+  return normalize(text).replace(HEDGED_PARENS, ' ').replace(META_STATUS_TRAILING, '').replace(HEDGE_TRAILING, '');
+}
 
 const normalize = s => String(s ?? '').normalize('NFKC');
 const compact = s => normalize(s).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -25,7 +45,14 @@ const STOP_BIGRAMS = new Set([
 export function citationsOf(text) {
   const out = new Set();
   for (const m of String(text ?? '').matchAll(CITATION))
-    for (const part of m[1].split(/\s*[,，、-]\s*/)) if (/^\d+$/.test(part)) out.add(+part);
+    for (const part of m[1].split(/\s*[,，、]\s*/)) {
+      const range = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      // shortcut: malformed chains like 1-3-5 are ignored; upgrade to tolerant splitting if models emit them
+      if (range) {
+        const [lo, hi] = [+range[1], +range[2]];
+        if (hi >= lo && hi - lo < 200) for (let n = lo; n <= hi; n++) out.add(n);
+      } else if (/^\d+$/.test(part)) out.add(+part);
+    }
   return [...out].sort((a, b) => a - b);
 }
 
@@ -195,18 +222,33 @@ function numbersOf(text) {
     const number = m[1] ?? m[2] ?? m[3];
     const value = /^\d/.test(number) ? Number(number) : chineseNumber(number);
     const unit = m[1] ? '%' : unitAfter(clean, m.index + m[0].length);
-    if (Number.isFinite(value)) out.push({ value, raw: m[0], unit, index: m.index });
+    // shortcut: an aggregation count (A 和 B 兩個問題) enumerates items in the same clause rather than
+    // measuring anything; only generic measure words with an enumeration marker nearby qualify —
+    // real units (毫秒/%/人/台…) are always checked. Upgrade to clause parsing if models miscount enumerations.
+    const genericMeasure = /^(?:個|項|種|類|條|點|筆)$/.test(unit ?? '');
+    const enumeration = genericMeasure && /[、]|和|與/.test(clean.slice(Math.max(0, m.index - 40), m.index));
+    if (Number.isFinite(value)) out.push({ value, raw: m[0], unit, index: m.index, enumeration });
   }
   return out;
 }
 
-function positiveBroad(text, broad) {
-  const source = normalize(text).toLowerCase(), needle = broad.toLowerCase();
-  let at = source.indexOf(needle);
-  while (at !== -1) {
-    const before = source.slice(Math.max(0, at - 12), at);
+function positiveBroad(text) {
+  const source = normalize(text).toLowerCase();
+  for (const m of source.matchAll(UNIVERSAL)) {
+    const before = source.slice(Math.max(0, m.index - 12), m.index);
     if (!/(?:不是|並非|非|不要|不會|不能|不用|無須|不需要|沒有|不)[^，。；\n]{0,8}$/.test(before)) return true;
-    at = source.indexOf(needle, at + needle.length);
+  }
+  return false;
+}
+
+function negationSupported(phrase, evidenceText) {
+  const needle = compact(phrase);
+  if (!needle) return false;
+  const norm = normalize(evidenceText);
+  for (const m of norm.matchAll(NEGATED)) {
+    const cand = compact(m[2]);
+    if (!cand) continue;
+    if (cand.includes(needle) || needle.includes(cand) || propositionOverlap(phrase, m[2]) >= 0.4) return true;
   }
   return false;
 }
@@ -305,10 +347,16 @@ export function validateFaithfulness(summary, segments, speakers = {}) {
     const evidenceText = usable.map(e => e.text).join('\n');
     const overlap = significantOverlap(claim.text, evidenceText);
 
+    // 都 is distributive-universal only when it does not quantify an explicit enumeration (A、B 和 C 都…);
+    // enumerated 都 is conjunctive and carries no scope claim, so skip the scope check there.
     const broadMatch = BROAD.exec(claim.text);
-    if (broadMatch && overlap && !NEGATION.test(claim.text)) {
+    const enumeratedDou = broadMatch?.[1] === '都'
+      && /[、]|和|與/.test(claim.text.slice(Math.max(0, broadMatch.index - 16), broadMatch.index));
+    const claimPolarityText = stripHedges(claim.text);
+    const claimNegated = NEGATION.test(maskNonassertive(claimPolarityText));
+    if (broadMatch && !enumeratedDou && overlap && !claimNegated) {
       const broad = broadMatch[1];
-      const supported = usable.some(e => positiveBroad(e.text, broad));
+      const supported = usable.some(e => positiveBroad(e.text));
       if (!supported) {
         const narrowed = NARROW.test(evidenceText) || usable.some(e => negatedNearBroad(e.text, broad));
         addFinding(findings, seen, 'scope-expansion', claim,
@@ -318,21 +366,31 @@ export function validateFaithfulness(summary, segments, speakers = {}) {
       }
     }
 
-    const claimNegated = NEGATION.test(claim.text);
+    // Polarity is matched per proposition: hedged meta-qualifiers (推測/尚未確認/尚未決定) are stripped first,
+    // and a claim-side negation is faithful only when the cited evidence negates the same proposition.
     if (!claimNegated) {
-      for (const phrase of negatedPhrases(evidenceText)) {
+      const maskedClaim = maskNonassertive(claimPolarityText);
+      for (const phrase of negatedPhrases(stripHedges(maskNonassertive(evidenceText)))) {
         if (BROAD.test(phrase)) continue; // quantified negation is reported by the scope check
-        if (propositionOverlap(phrase, claim.text) >= 0.5) {
+        if (propositionOverlap(phrase, maskedClaim) >= 0.5) {
           addFinding(findings, seen, 'negation-reversal', claim, `cited transcript negates「${phrase}」but the claim states it positively`);
           break;
         }
       }
-    } else if (overlap && !NEGATION.test(evidenceText)) {
-      addFinding(findings, seen, 'negation-reversal', claim, 'claim adds a negation that is absent from the cited transcript');
+    } else if (overlap) {
+      const phrases = negatedPhrases(maskNonassertive(claimPolarityText));
+      const unsupported = phrases.length ? phrases.find(phrase => !negationSupported(phrase, stripHedges(maskNonassertive(evidenceText)))) : 'unknown';
+      if (unsupported) {
+        addFinding(findings, seen, 'negation-reversal', claim,
+          unsupported === 'unknown'
+            ? 'claim adds a negation that is absent from the cited transcript'
+            : `claim negates「${unsupported}」but the cited transcript does not negate it`);
+      }
     }
 
     const claimNumbers = numbersOf(claim.text), evidenceNumbers = numbersOf(evidenceText);
     for (const n of claimNumbers) {
+      if (n.enumeration) continue;
       const sameValue = evidenceNumbers.filter(e => Math.abs(e.value - n.value) < 1e-9);
       if (sameValue.some(e => !e.unit || !n.unit || e.unit === n.unit)) continue;
       if (!overlap) continue;

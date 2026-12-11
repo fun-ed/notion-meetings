@@ -1825,10 +1825,17 @@ function render(m) {
   const action = processingAction(m);
   const pendingCount = m.sections.filter(s => !s.transcribed).length;
   const staleNote = m.summaryStale && !busy ? '<p class="notice">會議內容已變更，摘要與待辦事項尚未更新。</p>' : '';
+  const reviewState = m.audioVerification?.status;
+  const reviewTargets = m.summaryStale ? [] : (m.audioVerification?.targets ?? []).filter(t => t.status !== 'agreement');
+  const audioReviewNote = !busy && ['needs_review', 'pending', 'invalid_input'].includes(reviewState)
+    ? `<p class="notice" role="status">${reviewState === 'pending' ? '音訊複核尚未完成。' : '音訊有待人工複核的片段。'}請回聽原始錄音。</p>${reviewTargets.length ? `
+      <details><summary>待回聽片段（${reviewTargets.length}）</summary><ul>${reviewTargets.map(t => `<li>
+        <a href="#seg-${t.index + 1}" onclick="return seek(${t.index + 1})">第 ${t.index + 1} 段 · ${esc(fmt(t.start))}</a>
+        ${esc((t.mismatches ?? []).map(d => d.detail).filter(Boolean).join('、') || t.error || '')}</li>`).join('')}</ul></details>` : ''}` : '';
   const spkOpts = (cur, extra = '') => speakerIds.filter(x => x !== cur).map(x => `<option value="${x}">${esc(spk(m, x))}</option>`).join('') + extra;
   const bodies = {
     summary: tab === 'summary' ? `${busy && !m.summary ? `<p class="muted">⏳ ${STATUS[m.status][0]}…</p>`
-      : `${staleNote}<div class="summary markdown">${renderSummary(m) || '<p class="muted">尚無摘要</p>'}</div>`}${meetingImages(m, 'summary', canEdit)}` : '',
+      : `${staleNote}${audioReviewNote}<div class="summary markdown">${renderSummary(m) || '<p class="muted">尚無摘要</p>'}</div>`}${meetingImages(m, 'summary', canEdit)}` : '',
     notes: notesEditor(m, canEdit),
     review: tab === 'review' ? reviewPanel(m) : '',
     transcript: !m.segments.length ? `<p class="muted">${busy ? `⏳ ${STATUS[m.status][0]}…` : '沒有逐字稿'}</p>` : `

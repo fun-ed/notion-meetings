@@ -10,3 +10,5 @@ __pycache__/
 !.claude/skills/
 dist/
 .build/
+scripts/sandbox-backups/
+!docs/images/meeting-intelligence-reliability.drawio

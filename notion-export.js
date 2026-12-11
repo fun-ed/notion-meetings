@@ -33,6 +33,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 export const NOTION_VERSION = '2026-12-01';
 export const API_ORIGIN = 'https://api.notion.com';
@@ -49,7 +50,56 @@ export class ExportError extends Error {
 }
 const fail = (code, message, details) => { throw new ExportError(code, message, details); };
 
-// ---- Meeting snapshot loading and validation ----
+// ---- Phase 3 audio review gate ----
+
+// Outward publication is gated on unresolved audio review (docs/plans/
+// audio-grounded-meeting-intelligence.md). Expected shape, written by server.js:
+//   audioVerification: {
+//     status: 'agreement' | 'not_required' | 'needs_review' | 'pending',
+//     uncertainties: string[],            // optional; non-empty blocks export
+//     manualReview: {                     // written only by server.js after an
+//       reviewedBy: '<authenticated user id>',   // authenticated owner listened
+//       reviewedAt: '<ISO timestamp>',
+//       evidence: string[]                // transcript segment + speaker + timestamp
+//     }
+//   }
+// Model agreement is never 'verified': it is 'agreement', and it only passes when
+// there is no disagreement/unavailable outcome and no outstanding uncertainties.
+// 'not_required' covers meetings with no detected audio risks. 'needs_review',
+// 'pending' and unknown statuses are blocked. --reviewed never substitutes for
+// audio review; the only override is a manualReview bound to this snapshot
+// (written by server.js) with reviewedBy, reviewedAt and evidence.
+// Legacy Phase 2 meetings carry no audioVerification and keep the old workflow.
+function audioReviewFlags(audioVerification) {
+  if (audioVerification == null) return null; // legacy Phase 2 snapshot: no gate
+  if (typeof audioVerification !== 'object' || Array.isArray(audioVerification)) {
+    return ['audioVerification 格式錯誤'];
+  }
+  const flags = [];
+  const status = audioVerification.status;
+  if (status !== 'agreement' && status !== 'not_required') {
+    flags.push(status === 'needs_review' || status === 'pending'
+      ? `音檔檢視狀態是 ${status}，需要人工聽過音檔確認`
+      : `音檔檢視狀態是未知的 ${String(status)}，保守起見拒絕匯出`);
+  }
+  const uncertainties = audioVerification.uncertainties;
+  if (Array.isArray(uncertainties) && uncertainties.some(u => String(u ?? '').trim())) {
+    flags.push(`音檔檢視有 ${uncertainties.filter(u => String(u ?? '').trim()).length} 項不確定`);
+  }
+  return flags;
+}
+
+// A manual review counts only when it is bound to this snapshot by server.js:
+// reviewedBy (authenticated owner), an ISO reviewedAt and at least one non-empty
+// evidence string (transcript segment, speaker, timestamp checked against the clip).
+function hasEvidenceBackedManualReview(audioVerification) {
+  const review = audioVerification?.manualReview;
+  if (!review || typeof review !== 'object' || Array.isArray(review)) return false;
+  if (typeof review.reviewedBy !== 'string' || !review.reviewedBy.trim()) return false;
+  if (!review.reviewedAt || Number.isNaN(Date.parse(review.reviewedAt))) return false;
+  return Array.isArray(review.evidence) && review.evidence.some(e => typeof e === 'string' && e.trim());
+}
+
 
 export function loadMeetingSnapshot(snapshotPath) {
   if (!snapshotPath) fail('missing_path', '需要提供會議 snapshot 目錄或 meeting.json 路徑');
@@ -122,6 +172,10 @@ export function validateMeeting(meeting, { allowFlagged = false } = {}) {
   }
   if (findings.length && !allowFlagged) {
     fail('summary_flagged', `摘要檢查有 ${findings.length} 項標記，需要人工檢視；確認內容無誤後加 --reviewed 匯出`, { flags: findings });
+  }
+  const audio = audioReviewFlags(meeting.audioVerification);
+  if (audio && audio.length && !hasEvidenceBackedManualReview(meeting.audioVerification)) {
+    fail('audio_review_required', `音檔檢視未完成，拒絕匯出：${audio.join('；')}。請人工聽過音檔片段、確認逐字稿與摘要後再匯出`, { flags: audio });
   }
   return { flags: findings, flaggedButAllowed: findings.length > 0 };
 }
@@ -207,6 +261,53 @@ async function notionRequest(fetchFn, token, method, pageId, body, timeoutMs) {
   return { json, ms };
 }
 
+// Reads the full current markdown of an existing page. Refuses (page_too_large)
+// truncated or unknown content and schema mismatches: a page we cannot fully
+// compare is never written. Exported for the sandbox validation tool.
+export async function readPageMarkdown({ pageId, token, timeoutMs = DEFAULT_TIMEOUT_MS, fetchFn = globalThis.fetch, usage }) {
+  const res = await notionRequest(fetchFn, token, 'GET', pageId, null, timeoutMs);
+  if (usage) { usage.requests++; usage.ms += res.ms; }
+  if (!res.json || res.json.object !== 'page_markdown' || typeof res.json.markdown !== 'string') {
+    fail('schema_mismatch', 'GET markdown 回應不是 page_markdown 物件（API schema 可能已變更）');
+  }
+  if (res.json.truncated || (Array.isArray(res.json.unknown_block_ids) && res.json.unknown_block_ids.length)) {
+    fail('page_too_large', '頁面內容被截斷或含未知區塊，無法安全比對與替換，拒絕寫入');
+  }
+  return { markdown: res.json.markdown, hash: sha256(normalizedMarkdown(res.json.markdown)) };
+}
+
+// Writes raw markdown with replace_content and confirms the returned page content
+// hash matches what was sent. Anything unconfirmable is quarantined as
+// write_uncertain. Exported for the sandbox validation tool's intentional update
+// and verified rollback; exportMeetingToNotion uses the same path.
+export async function writePageMarkdown({ pageId, token, markdown, timeoutMs = DEFAULT_TIMEOUT_MS, fetchFn = globalThis.fetch, usage }) {
+  const patched = await notionRequest(fetchFn, token, 'PATCH', pageId, {
+    type: 'replace_content',
+    replace_content: { new_str: markdown },
+    markdown_version: 'v2',
+  }, timeoutMs);
+  if (usage) { usage.requests++; usage.ms += patched.ms; }
+  const after = patched.json;
+  const hash = sha256(normalizedMarkdown(markdown));
+  if (!after || after.object !== 'page_markdown' || typeof after.markdown !== 'string') {
+    throw new ExportError('write_uncertain', 'PATCH 回應不是 page_markdown 物件，無法確認寫入結果，請人工檢視頁面',
+      { pageId, sha256: hash });
+  }
+  const afterHash = sha256(normalizedMarkdown(after.markdown));
+  if (afterHash !== hash) {
+    throw new ExportError('write_uncertain', '寫入後頁面內容與送出的 markdown 不一致，請人工檢視頁面再決定是否重跑',
+      { pageId, expected: hash, actual: afterHash, warnings: after.warnings });
+  }
+  return { hash: afterHash, warnings: after.warnings ?? [] };
+}
+
+// Data-transfer policy (data-policy.js, static import — the module must exist):
+// exported mutable so tests can observe that the check runs before any network use.
+import { assertDataTransfer as dataPolicyAssert } from './data-policy.js';
+export let assertDataTransfer = dataPolicyAssert;
+export function setAssertDataTransfer(fn) { assertDataTransfer = fn; } // test hook only
+
+
 // Export one validated meeting to an existing Notion page. Options:
 //   snapshotPath  required local meeting snapshot dir or meeting.json path (explicit evidence source)
 //   pageId        required existing Notion page id; pages are never created
@@ -214,10 +315,10 @@ async function notionRequest(fetchFn, token, method, pageId, body, timeoutMs) {
 //   allowReplace  operator opt-in: the target page's existing content will be destroyed
 //   timeoutMs     per-request timeout covering headers and body, default 30000; no retries
 //   allowFlagged  operator's deliberate manual-review confirmation for flagged summaries
-//   fetchFn       injected for tests only; production callers never pass this
+//   dataDir       meetings data dir for transmission-policy.json (default: repo ./data)
 // Returns a result object; throws ExportError for refused or failed exports.
 export async function exportMeetingToNotion({
-  snapshotPath, pageId, token, timeoutMs = DEFAULT_TIMEOUT_MS,
+  snapshotPath, pageId, token, timeoutMs = DEFAULT_TIMEOUT_MS, dataDir,
   allowReplace = false, allowFlagged = false, fetchFn = globalThis.fetch,
 }) {
   if (!allowReplace) {
@@ -231,43 +332,20 @@ export async function exportMeetingToNotion({
   const hash = sha256(normalizedMarkdown(markdown));
   const usage = { requests: 0, ms: 0 };
 
+  // Policy gate precedes any network use of the token, writes included.
+  await assertDataTransfer('notion', API_ORIGIN, dataDir ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'data'));
+
   // Pre-write read: skip as no-op when the page already carries exactly this content.
-  const before = await notionRequest(fetchFn, token, 'GET', pageId, null, timeoutMs);
-  usage.requests++;
-  usage.ms += before.ms;
-  if (!before.json || before.json.object !== 'page_markdown' || typeof before.json.markdown !== 'string') {
-    fail('schema_mismatch', 'GET markdown 回應不是 page_markdown 物件，拒絕匯出（API schema 可能已變更）');
-  }
-  if (before.json.truncated || (Array.isArray(before.json.unknown_block_ids) && before.json.unknown_block_ids.length)) {
-    fail('page_too_large', '頁面內容被截斷或含未知區塊，無法安全比對與替換，拒絕匯出');
-  }
-  const beforeHash = sha256(normalizedMarkdown(before.json.markdown));
-  if (beforeHash === hash) {
+  const before = await readPageMarkdown({ pageId, token, timeoutMs, fetchFn, usage });
+  if (before.hash === hash) {
     return { status: 'noop', meeting: meeting.id, pageId, sha256: hash, usage,
       message: '頁面內容已與摘要一致，未寫入' };
   }
 
-  const patched = await notionRequest(fetchFn, token, 'PATCH', pageId, {
-    type: 'replace_content',
-    replace_content: { new_str: markdown },
-    markdown_version: 'v2',
-  }, timeoutMs);
-  usage.requests++;
-  usage.ms += patched.ms;
-  const after = patched.json;
-  if (!after || after.object !== 'page_markdown' || typeof after.markdown !== 'string') {
-    // The write may have applied but we cannot confirm it: quarantine for manual review.
-    throw new ExportError('write_uncertain', 'PATCH 回應不是 page_markdown 物件，無法確認寫入結果，請人工檢視頁面',
-      { pageId, sha256: hash });
-  }
-  const afterHash = sha256(normalizedMarkdown(after.markdown));
-  if (afterHash !== hash) {
-    throw new ExportError('write_uncertain', '寫入後頁面內容與摘要不一致，請人工檢視頁面再決定是否重跑',
-      { pageId, expected: hash, actual: afterHash, warnings: after.warnings });
-  }
+  const written = await writePageMarkdown({ pageId, token, markdown, timeoutMs, fetchFn, usage });
   return {
-    status: 'written', meeting: meeting.id, pageId, sha256: afterHash, usage,
-    warnings: after.warnings ?? [],
+    status: 'written', meeting: meeting.id, pageId, sha256: written.hash, usage,
+    warnings: written.warnings,
     message: '已用 replace_content 整頁替換，並比對 SHA-256 確認寫入結果',
     flaggedButAllowed: check.flaggedButAllowed || undefined,
   };

@@ -1,0 +1,57 @@
+{
+  "description": "Pinned verifyMeetingAudio responses for harness wiring tests, shaped like the merged audio-verification.js output. Every case is SIMULATED — fixture evidence proves the harness passes the {segments,sections,directory,lang,speakers} contract and validates output shape; it says nothing about real verification.",
+  "cases": [
+    {
+      "id": "vf-agreement",
+      "pinnedResult": {
+        "status": "agreement",
+        "summary": { "total": 1, "risky": 1, "attempted": 1, "agreement": 1, "needsReview": 0, "pending": 0, "unverified": 0, "invalid": 0, "budget": 20 },
+        "targets": [
+          { "index": 0, "sectionId": "main", "start": 0, "end": 5, "status": "agreement", "agreement": true, "mismatches": [],
+            "evidence": { "index": 0, "start": 0, "end": 5, "primary": "測試", "secondary": "測試", "diffs": [] } }
+        ],
+        "evidence": [
+          { "index": 0, "start": 0, "end": 5, "primary": "測試", "secondary": "測試", "diffs": [] }
+        ]
+      },
+      "expect": { "status": "agreement", "evidenceCount": 1 }
+    },
+    {
+      "id": "vf-needs-review",
+      "pinnedResult": {
+        "status": "needs_review",
+        "summary": { "total": 2, "risky": 2, "attempted": 2, "agreement": 0, "needsReview": 2, "pending": 0, "unverified": 0, "invalid": 0, "budget": 20 },
+        "targets": [
+          { "index": 0, "sectionId": "main", "start": 0, "end": 5, "status": "needs_review", "agreement": false, "mismatches": [{ "type": "quantity" }],
+            "evidence": { "index": 0, "start": 0, "end": 5, "primary": "測試", "secondary": "測試剧", "diffs": [{ "type": "quantity" }] } },
+          { "index": 1, "sectionId": "main", "start": 5, "end": 9, "status": "needs_review", "agreement": false, "mismatches": [], "error": "第二語音辨識失敗：timeout",
+            "evidence": { "index": 1, "start": 5, "end": 9, "primary": "另一句", "secondary": null, "diffs": [] } }
+        ],
+        "evidence": [
+          { "index": 0, "start": 0, "end": 5, "primary": "測試", "secondary": "測試剧", "diffs": [] },
+          { "index": 1, "start": 5, "end": 9, "primary": "另一句", "secondary": null, "diffs": [] }
+        ]
+      },
+      "expect": { "status": "needs_review", "evidenceCount": 2 }
+    },
+    {
+      "id": "vf-not-required",
+      "pinnedResult": {
+        "status": "not_required", "reason": "沒有可驗證的高風險段落",
+        "summary": { "total": 0, "risky": 0, "attempted": 0, "agreement": 0, "needsReview": 0, "pending": 0, "unverified": 0, "invalid": 0, "budget": 20 },
+        "targets": [], "evidence": []
+      },
+      "expect": { "status": "not_required", "evidenceCount": 0 }
+    },
+    {
+      "id": "vf-shape-broken",
+      "pinnedResult": {
+        "status": "pass",
+        "evidence": [
+          { "start": 2, "end": 0, "claim": "", "verdict": "sideways" }
+        ]
+      },
+      "expect": { "shapeOk": false }
+    }
+  ]
+}

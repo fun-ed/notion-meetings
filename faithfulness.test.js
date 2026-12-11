@@ -311,3 +311,148 @@ test('citation parsing and exported shape documentation stay stable', () => {
   assert.equal(FAITHFULNESS_RESULT_SHAPE.status, 'pass | review | unavailable');
   assert.match(FAITHFULNESS_RESULT_SHAPE.findings[0].category, /scope-expansion/);
 });
+
+// Phase-2 live failures: hedged paraphrases of negation-free hypotheses were flagged negation-reversal
+// because (尚未確認)/(尚未決定) contain 尚未/未 and the check never matched negation to its proposition.
+const sreSegments = [
+  seg(18, 26, 0, 'Kafka 的 consumer lag 太高，可能是 partition 數不夠，下週三前請 SRE 看一下。'),
+  seg(27, 35, 1, 'The Postgres read replica is lagging, so we might need PgBouncer in transaction pooling mode.'),
+];
+const hedgeMd = claims => `## 摘要\nSRE 檢討 [1]。\n## 重點\n${claims.map((c, i) => `- ${c} [${i + 1}]`).join('\n')}\n## 決策\n- 無\n## 待辦事項\n- 無`;
+
+test('live regression: parenthesized meta-hedges (推測,尚未確認)/(尚未決定) are not proposition negation', () => {
+  const md = hedgeMd([
+    'Kafka 的 consumer lag 太高,可能原因是 partition 數不夠(推測,尚未確認)。',
+    'Postgres read replica 有延遲,可能需要以 transaction pooling 模式使用 PgBouncer(尚未決定)。',
+  ]);
+  const r = validateFaithfulness(md, sreSegments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('trailing 尚未確認 hedge outside parentheses is also not proposition negation', () => {
+  const md = hedgeMd(['Postgres read replica 延遲,可能需要 PgBouncer 的 transaction pooling 模式,尚未決定 [2]'.replace(' [2]', '')]);
+  const r = validateFaithfulness(md, sreSegments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('true negative regression: an invented negation is still flagged', () => {
+  const md = `## 摘要
+SRE 檢討 [1]。
+## 重點
+- The Postgres read replica 不延遲,不需要 PgBouncer [2]
+## 決策
+- 無
+## 待辦事項
+- 無`;
+  const r = validateFaithfulness(md, sreSegments, {});
+  assert.ok(has(r, 'negation-reversal'), 'claim negates what the transcript never negates');
+});
+
+test('proposition matching: evidence negating an unrelated proposition does not license the claim negation', () => {
+  const segments = [
+    seg(0, 8, 0, '這次不要啟用 auto scaling。'),
+    seg(8, 16, 0, '我們會在下週升級 production。'),
+  ];
+  const md = `## 摘要\n升級討論 [1,2]。\n## 重點\n- 我們先不升級 production [2]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(has(r, 'negation-reversal'), '升級 is never negated in the evidence even though auto scaling is');
+});
+
+test('proposition matching: paraphrasing the source negation stays faithful', () => {
+  const segments = [seg(0, 8, 0, '這次不要啟用 auto scaling，先維持固定節點數。')];
+  const md = `## 摘要\n不啟用 auto scaling [1]。\n## 重點\n- 這次先不啟用 auto scaling，維持固定節點數 [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('range citations expand canonically and grouped mixed forms parse', () => {
+  assert.deepEqual(citationsOf('[1-3]'), [1, 2, 3]);
+  assert.deepEqual(citationsOf('[1-3,5]'), [1, 2, 3, 5]);
+  assert.deepEqual(citationsOf('[1、3-4] y [2]'), [1, 2, 3, 4]);
+  assert.deepEqual(citationsOf('[3-1]'), [], 'reversed ranges are malformed, not silently expanded backwards');
+  const segments = [
+    seg(0, 4, 0, 'p99 latency 從一百二十毫秒飆到八百毫秒。'),
+    seg(4, 8, 0, 'EKS 的 node group 改用 Karpenter。'),
+    seg(8, 12, 0, 'Kafka consumer lag 太高。'),
+  ];
+  const md = `## 摘要\n綜合檢討 [1-3]。\n## 重點\n- node group 改用 Karpenter [2]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.equal(r.claims[0].evidence.length, 3, 'the range citation pulls in all three lines');
+});
+
+test('都 quantifying an explicit enumeration is conjunctive and raises no scope finding', () => {
+  const segments = [seg(0, 8, 0, 'staging 和 dev 環境的 node group 都要改用 Karpenter。')];
+  const md = `## 摘要\nnode group 調整 [1]。\n## 重點\n- staging 和 dev 環境的 node group 都改用 Karpenter [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'scope-expansion'), JSON.stringify(r.findings));
+});
+
+test('都 without an enumeration is a universal quantifier: unsupported 都 is flagged, transcript 全部 supports it', () => {
+  const narrow = [seg(0, 8, 0, 'EKS 的 node group 要改用 Karpenter，先改 staging。')];
+  const md = `## 摘要\nnode group 調整 [1]。\n## 重點\n- node group 都改用 Karpenter [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  assert.ok(has(validateFaithfulness(md, narrow, {}), 'scope-expansion'));
+  const universal = [seg(0, 8, 0, '全部 node group 都要改用 Karpenter。')];
+  assert.ok(!has(validateFaithfulness(md, universal, {}), 'scope-expansion'), 'transcript 全部 supports claim 都');
+});
+
+test('universal quantifiers support each other: claim 全部 passes when the transcript says 都要', () => {
+  const segments = [seg(0, 8, 0, 'EKS node group 都要改用 Karpenter。')];
+  const md = `## 摘要\nnode group 調整 [1]。\n## 重點\n- 全部 EKS node group 改用 Karpenter [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  assert.ok(!has(validateFaithfulness(md, segments, {}), 'scope-expansion'));
+});
+
+test('true negative regression: positive 啟用 where the transcript says 不要啟用 is still flagged', () => {
+  const segments = [seg(0, 8, 0, '這次不要啟用 auto scaling，先維持固定節點數。')];
+  const md = `## 摘要\n決定啟用 auto scaling [1]。\n## 重點\n- 決定啟用 auto scaling [1]\n## 決策\n- 啟用 auto scaling [1]\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(has(r, 'negation-reversal'));
+});
+
+// Phase-3 live failures: nonassertive frames (是不是/是否 questions), meta-status clauses about the
+// transcript itself, and enumeration counts produced false negation-reversal / number-mismatch findings.
+test('question frame 看是不是 partition 數不夠 is not an asserted negation', () => {
+  const segments = [seg(18, 26, 0, 'Kafka 的 consumer lag 太高，可能是 partition 數不夠，下週三前請 SRE 看一下。')];
+  const md = hedgeMd(['下週三前請 SRE 檢查 Kafka consumer lag 過高的問題,看是不是 partition 數不夠']);
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('conditional frame 重新評估是否啟用 auto scaling is not a positive assertion', () => {
+  const segments = [
+    seg(0, 6, 0, '結論是這次不要啟用 auto scaling，先維持固定節點數。'),
+    seg(7, 13, 1, '同意，等壓測報告出來再重新評估。'),
+  ];
+  const md = `## 摘要\n測試 [1]。\n## 重點\n- 壓測報告出來後,重新評估是否啟用 auto scaling [1,2]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('meta-status clause 逐字稿中沒有確定是否採用 is not proposition negation', () => {
+  const segments = [seg(27, 35, 1, 'The Postgres read replica is lagging, so we might need PgBouncer in transaction pooling mode.')];
+  const md = hedgeMd(['Postgres read replica 有延遲,可能需要以 transaction pooling 模式使用 PgBouncer;逐字稿中沒有確定是否採用。']);
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'negation-reversal'), JSON.stringify(r.findings));
+});
+
+test('content negation inside a sentence that also uses 是否 is still checked', () => {
+  const segments = [seg(0, 6, 0, '結論是這次不要啟用 auto scaling，先維持固定節點數。')];
+  const md = `## 摘要\n測試 [1]。\n## 重點\n- 重新評估是否啟用 auto scaling，也決定不部署新版 [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(has(r, 'negation-reversal'), '不部署新版 is never negated in the transcript');
+});
+
+test('aggregation counts (A 和 B 兩個問題) are not measurements and cannot mismatch transcript numbers', () => {
+  const segments = [
+    seg(0, 5, 0, 'Kafka 的 consumer lag 太高。'),
+    seg(5, 10, 1, 'The Postgres read replica is lagging.'),
+  ];
+  const md = `## 摘要\n測試 [1]。\n## 重點\n- 會議提到 Kafka consumer lag 和 Postgres read replica lag 兩個效能問題 [1,2]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  const r = validateFaithfulness(md, segments, {});
+  assert.ok(!has(r, 'number-mismatch'), JSON.stringify(r.findings));
+});
+
+test('true negative regression: a plain wrong measurement is still flagged', () => {
+  const segments = [seg(0, 5, 0, '總共有三個 node group。')];
+  const md = `## 摘要\n測試 [1]。\n## 重點\n- node group 共有 5 個 [1]\n## 決策\n- 無\n## 待辦事項\n- 無`;
+  assert.ok(has(validateFaithfulness(md, segments, {}), 'number-mismatch'));
+});

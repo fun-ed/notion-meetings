@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exportMeetingToNotion, validateMeeting, validationFlags, normalizedMarkdown, sha256, renderExportMarkdown, loadMeetingSnapshot, NOTION_VERSION, API_ORIGIN } from './notion-export.js';
+import { exportMeetingToNotion, validateMeeting, validationFlags, normalizedMarkdown, sha256, renderExportMarkdown, loadMeetingSnapshot, readPageMarkdown, writePageMarkdown, NOTION_VERSION, API_ORIGIN } from './notion-export.js';
 
 // All tests use a mock fetchFn simulating api.notion.com; no live Notion calls.
 
@@ -252,4 +252,142 @@ test('loadMeetingSnapshot accepts a directory or a meeting.json file', () => {
 test('validateMeeting unit: done validated meeting passes, flags reported', () => {
   const { meeting } = fixture();
   assert.deepEqual(validateMeeting(meeting), { flags: [], flaggedButAllowed: false });
+});
+
+// ---- Phase 3 audio review gate ----
+
+const manualReview = {
+  reviewedBy: 'user-1',
+  reviewedAt: '2026-12-11T10:00:00.000+08:00',
+  evidence: ['segment 3 / 講者 A / 00:12:40-00:13:05 逐字稿與音檔一致'],
+};
+
+test('audio review: unresolved needs_review/pending/unknown statuses are refused even with --reviewed', async () => {
+  const mock = mockNotion('');
+  for (const audioVerification of [
+    { status: 'needs_review' },
+    { status: 'pending' },
+    { status: 'something-new' },
+    'not-an-object',
+    { status: 'agreement', uncertainties: ['講者歸屬不一致'] },
+  ]) {
+    const { dir } = fixture({ audioVerification });
+    await assert.rejects(exportMeetingToNotion({ ...base, snapshotPath: dir, fetchFn: mock.fetchFn, allowFlagged: true }),
+      e => e.code === 'audio_review_required', `${JSON.stringify(audioVerification)} must refuse`);
+  }
+  assert.equal(mock.state.calls.length, 0, 'refusals happen before any network call');
+});
+
+test('audio review: agreement and not_required pass only without uncertainties', async () => {
+  for (const status of ['agreement', 'not_required']) {
+    const { dir } = fixture({ audioVerification: { status } });
+    const mock = mockNotion('');
+    const result = await exportMeetingToNotion({ ...base, snapshotPath: dir, fetchFn: mock.fetchFn });
+    assert.equal(result.status, 'written', `${status} without uncertainties passes`);
+  }
+});
+
+test('audio review: evidence-backed manual review overrides unresolved review; thin evidence does not', async () => {
+  const { dir } = fixture({ audioVerification: { status: 'needs_review', manualReview } });
+  const mock = mockNotion('');
+  const ok = await exportMeetingToNotion({ ...base, snapshotPath: dir, fetchFn: mock.fetchFn });
+  assert.equal(ok.status, 'written');
+  for (const thin of [
+    { status: 'needs_review', manualReview: { ...manualReview, evidence: [] } },
+    { status: 'needs_review', manualReview: { ...manualReview, evidence: ['  '] } },
+    { status: 'needs_review', manualReview: { ...manualReview, reviewedBy: '' } },
+    { status: 'needs_review', manualReview: { ...manualReview, reviewedBy: undefined } },
+    { status: 'needs_review', manualReview: { ...manualReview, reviewedAt: 'not-a-date' } },
+    { status: 'needs_review', manualReview: null },
+  ]) {
+    const { dir: d } = fixture({ audioVerification: thin });
+    await assert.rejects(exportMeetingToNotion({ ...base, snapshotPath: d, fetchFn: mock.fetchFn, allowFlagged: true }),
+      e => e.code === 'audio_review_required', 'thin or unbound manual review never unlocks export');
+  }
+});
+
+test('audio review: legacy Phase 2 snapshots without the field keep the existing workflow', async () => {
+  const { dir } = fixture(); // no audioVerification key at all
+  const mock = mockNotion('');
+  const result = await exportMeetingToNotion({ ...base, snapshotPath: dir, fetchFn: mock.fetchFn });
+  assert.equal(result.status, 'written');
+});
+
+// ---- readPageMarkdown / writePageMarkdown semantics ----
+
+test('writePageMarkdown: update, replay-noop readback and confirmed content', async () => {
+  const mock = mockNotion('# 原始內容');
+  const usage = { requests: 0, ms: 0 };
+  const written = await writePageMarkdown({ ...base, markdown: '# 驗證內容', fetchFn: mock.fetchFn, usage });
+  assert.equal(written.hash, sha256(normalizedMarkdown('# 驗證內容')));
+  const after = await readPageMarkdown({ ...base, fetchFn: mock.fetchFn, usage });
+  assert.equal(after.hash, written.hash, 'read-back confirms the update');
+  assert.equal(mock.state.calls.filter(c => c.method === 'PATCH').length, 1, 'one write, no duplicates');
+});
+
+test('writePageMarkdown: rollback restores the original markdown byte-for-byte after normalization', async () => {
+  const original = '# 原始內容\n\n- 第一項\n\n> 引用';
+  const mock = mockNotion(original);
+  const originalRead = await readPageMarkdown({ ...base, fetchFn: mock.fetchFn });
+  await writePageMarkdown({ ...base, markdown: '# 驗證內容', fetchFn: mock.fetchFn });
+  const rolledBack = await writePageMarkdown({ ...base, markdown: originalRead.markdown, fetchFn: mock.fetchFn });
+  assert.equal(rolledBack.hash, originalRead.hash, 'rollback hash matches the original backup hash');
+  assert.equal(mock.state.markdown, original, 'original content restored verbatim');
+});
+
+test('permissions: GET 403 fails before any write; PATCH 403 rejects without mutating', async () => {
+  const mock = mockNotion('');
+  const inner = mock.fetchFn;
+  mock.fetchFn = async (url, init) => {
+    if (init.method === 'GET') return { ok: false, status: 403, json: async () => ({ code: 'unauthorized', message: 'hidden' }) };
+    return inner(url, init);
+  };
+  await assert.rejects(readPageMarkdown({ ...base, fetchFn: mock.fetchFn }),
+    e => e.code === 'read_failed' && e.status === 403 && !e.message.includes('hidden'));
+  mock.fetchFn = async (url, init) => {
+    if (init.method === 'PATCH') return { ok: false, status: 403, json: async () => ({ code: 'restricted_resource', message: 'hidden' }) };
+    return inner(url, init);
+  };
+  await assert.rejects(writePageMarkdown({ ...base, markdown: '# x', fetchFn: mock.fetchFn }),
+    e => e.code === 'write_rejected' && e.status === 403, '403 on PATCH is a rejected write, not uncertain — it was never applied');
+  assert.equal(mock.state.markdown, '', 'rejected write changed nothing');
+});
+
+test('readPageMarkdown refuses truncated pages and unknown blocks; writes never proceed', async () => {
+  const mock = mockNotion('');
+  const inner = mock.fetchFn;
+  for (const broken of [
+    { truncated: true, unknown_block_ids: [] },
+    { truncated: false, unknown_block_ids: ['blk-1'] },
+  ]) {
+    mock.fetchFn = async (url, init) => {
+      if (init.method === 'GET') return { ok: true, status: 200, json: async () => ({ object: 'page_markdown', markdown: '', ...broken }) };
+      return inner(url, init);
+    };
+    await assert.rejects(readPageMarkdown({ ...base, fetchFn: mock.fetchFn }), e => e.code === 'page_too_large');
+  }
+});
+
+test('data policy: assertDataTransfer runs before any network use and blocks the export', async () => {
+  const { setAssertDataTransfer } = await import('./notion-export.js');
+  const module = await import('./notion-export.js');
+  const original = module.assertDataTransfer;
+  const calls = [];
+  try {
+    setAssertDataTransfer(async (...args) => { calls.push(args); });
+    const mock = mockNotion('');
+    const { dir } = fixture();
+    const ok = await exportMeetingToNotion({ ...base, snapshotPath: dir, fetchFn: mock.fetchFn });
+    assert.equal(ok.status, 'written');
+    assert.equal(calls.length, 1, 'policy checked once per export');
+    assert.deepEqual(calls[0].slice(0, 2), ['notion', API_ORIGIN]);
+    setAssertDataTransfer(async () => { throw new Error('資料傳輸政策未核准'); });
+    const mock2 = mockNotion('');
+    const { dir: dir2 } = fixture();
+    await assert.rejects(exportMeetingToNotion({ ...base, snapshotPath: dir2, fetchFn: mock2.fetchFn }),
+      e => e.message.includes('資料傳輸政策'));
+    assert.equal(mock2.state.calls.length, 0, 'a blocked policy prevents even the pre-write read');
+  } finally {
+    setAssertDataTransfer(original);
+  }
 });

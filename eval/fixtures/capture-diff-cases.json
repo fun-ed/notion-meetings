@@ -1,0 +1,69 @@
+{
+  "description": "Phase1/Phase2 archived-capture comparison fixtures. Synthetic text only; real captures load from meeting.json paths relative to this file. Regression checks are explicit per case: eks-upstream-dou (no spurious 都 near the EKS sentence) and refresh-token-recovery (recovery sentence survives correction).",
+  "cases": [
+    {
+      "id": "sre-review-improved",
+      "phases": "phase1-vs-phase2",
+      "regression": {
+        "terms": [
+          "node group",
+          "Argo Rollouts",
+          "state lock",
+          "refresh token"
+        ],
+        "eksSentence": "EKS 的 node group 要改用 Karpenter",
+        "refreshTokenSentence": "refresh token 過期了，前端要處理 401"
+      },
+      "phase1Inline": {
+        "raw": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 过期了，前端要处理 401，然后重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana.",
+        "normalized": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 过期了，前端要处理 401，然后重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana.",
+        "corrected": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana."
+      },
+      "phase2Inline": {
+        "raw": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 过期了，前端要处理 401，然后重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana.",
+        "normalized": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 过期了，前端要处理 401，然后重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana.",
+        "corrected": "EKS 的 node group 要改用 Karpenter，順便把 HPA 的 CPU threshold 調到百分之七十。\nOAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。\nTerraform 的 state 放在 S3，state lock 走 DynamoDB。\nLet's set up a canary deployment with Argo Rollouts and watch the error budget on Grafana."
+      }
+    },
+    {
+      "id": "eks-dou-mishearing",
+      "phases": "phase1-vs-phase2",
+      "regression": {
+        "terms": [
+          "node group"
+        ],
+        "eksSentence": "EKS 的 node group 要改用 Karpenter"
+      },
+      "phase1Inline": {
+        "raw": "EKS 的 node group 要改用 Karpenter。",
+        "normalized": "EKS 的 node group 要改用 Karpenter。",
+        "corrected": "EKS 的 node group 要改用 Karpenter。"
+      },
+      "phase2Inline": {
+        "raw": "EKS 的 node group 都要改用 Karpenter。",
+        "normalized": "EKS 的 node group 都要改用 Karpenter。",
+        "corrected": "EKS 的 node group 都要改用 Karpenter。"
+      }
+    },
+    {
+      "id": "refresh-token-lost-in-correction",
+      "phases": "phase1-vs-phase2",
+      "regression": {
+        "terms": [
+          "refresh token"
+        ],
+        "refreshTokenSentence": "refresh token 過期了，前端要處理 401"
+      },
+      "phase1Inline": {
+        "raw": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。",
+        "normalized": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。",
+        "corrected": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。"
+      },
+      "phase2Inline": {
+        "raw": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。",
+        "normalized": "OAuth 的 refresh token 過期了，前端要處理 401，然後重新呼叫 token endpoint。",
+        "corrected": "OAuth 需要重新登入。"
+      }
+    }
+  ]
+}

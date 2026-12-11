@@ -1,0 +1,39 @@
+<mxfile>
+  <diagram name="Meeting Intelligence Reliability">
+    <mxGraphModel adaptiveColors="auto" pageWidth="1100" pageHeight="550" grid="1">
+      <root>
+        <mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="title" value="會議轉錄、摘要與證據" style="text;align=left;verticalAlign=middle;fontSize=23;fontStyle=1;" vertex="1" parent="1"><mxGeometry x="40" y="30" width="780" height="38" as="geometry"/></mxCell>
+        <mxCell id="audio" value="會議音檔" style="rounded=1;whiteSpace=wrap;fillColor=#F2F4F7;strokeColor=#B8C0CC;fontSize=14;" vertex="1" parent="1"><mxGeometry x="40" y="160" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="asr" value="MAI-Transcribe 2.5&#xa;Azure ZDR" style="rounded=1;whiteSpace=wrap;fillColor=#EEF4FF;strokeColor=#9DB8F2;fontSize=14;" vertex="1" parent="1"><mxGeometry x="220" y="160" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="normalize" value="OpenCC 正規化&#xa;術語校對" style="rounded=1;whiteSpace=wrap;fillColor=#EEF4FF;strokeColor=#9DB8F2;fontSize=14;" vertex="1" parent="1"><mxGeometry x="400" y="160" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="summary" value="LLM 摘要&#xa;引用逐字稿行號" style="rounded=1;whiteSpace=wrap;fillColor=#EEF4FF;strokeColor=#9DB8F2;fontSize=14;" vertex="1" parent="1"><mxGeometry x="580" y="160" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="validation" value="語意驗證&#xa;講者、時間、原文" style="rounded=1;whiteSpace=wrap;fillColor=#FFF6E0;strokeColor=#E8C36A;fontSize=14;" vertex="1" parent="1"><mxGeometry x="760" y="160" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="archive" value="本機處理歷史&#xa;逐字稿、摘要、驗證" style="rounded=1;whiteSpace=wrap;fillColor=#F3EEFF;strokeColor=#B9A6F0;fontSize=14;" vertex="1" parent="1"><mxGeometry x="760" y="280" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="terms" value="本機 TCP 術語&#xa;已核准別名" style="rounded=1;whiteSpace=wrap;fillColor=#F3EEFF;strokeColor=#B9A6F0;fontSize=14;" vertex="1" parent="1"><mxGeometry x="400" y="280" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="sttEval" value="ASR Benchmark&#xa;原始辨識結果" style="rounded=1;whiteSpace=wrap;fillColor=#E7F6EC;strokeColor=#8BCB9F;fontSize=14;" vertex="1" parent="1"><mxGeometry x="220" y="280" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="llmEval" value="摘要 Benchmark&#xa;固定逐字稿" style="rounded=1;whiteSpace=wrap;fillColor=#E7F6EC;strokeColor=#8BCB9F;fontSize=14;" vertex="1" parent="1"><mxGeometry x="580" y="280" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="notion" value="手動匯出&#xa;檢查未決音訊複核" style="rounded=1;whiteSpace=wrap;fillColor=#F2F4F7;strokeColor=#B8C0CC;fontSize=14;" vertex="1" parent="1"><mxGeometry x="940" y="280" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="clip" value="本機依時間裁切&#xa;原始錄音片段" style="rounded=1;whiteSpace=wrap;fillColor=#FFF6E0;strokeColor=#E8C36A;fontSize=14;" vertex="1" parent="1"><mxGeometry x="40" y="405" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="risk" value="高風險偵測&#xa;範圍、否定等" style="rounded=1;whiteSpace=wrap;fillColor=#FFF6E0;strokeColor=#E8C36A;fontSize=14;" vertex="1" parent="1"><mxGeometry x="400" y="405" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="secondary" value="經授權的 OpenRouter 複核&#xa;MAI 2 · Azure ZDR" style="rounded=1;whiteSpace=wrap;fillColor=#EEF4FF;strokeColor=#9DB8F2;fontSize=14;" vertex="1" parent="1"><mxGeometry x="580" y="405" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="evidence" value="音訊複核證據&#xa;保留原文及差異" style="rounded=1;whiteSpace=wrap;fillColor=#F3EEFF;strokeColor=#B9A6F0;fontSize=14;" vertex="1" parent="1"><mxGeometry x="760" y="405" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="e01" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="audio" target="asr" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e02" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="asr" target="normalize" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e03" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="normalize" target="summary" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e04" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="summary" target="validation" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e05" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="validation" target="archive" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e06" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;dashed=1;" edge="1" source="terms" target="normalize" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e07" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;dashed=1;" edge="1" source="asr" target="sttEval" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e08" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;dashed=1;" edge="1" source="llmEval" target="summary" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e09" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="archive" target="notion" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="audio" target="clip" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" source="risk" target="clip" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e12" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=1;" edge="1" source="clip" target="secondary" parent="1"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="110" y="495"/><mxPoint x="650" y="495"/></Array></mxGeometry></mxCell>
+        <mxCell id="e13" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="secondary" target="evidence" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e14" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;" edge="1" source="evidence" target="archive" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e15" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;exitX=0.05;exitY=1;entryX=0.05;entryY=0;" edge="1" source="normalize" target="risk" parent="1"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="387" y="243"/><mxPoint x="387" y="375"/></Array></mxGeometry></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

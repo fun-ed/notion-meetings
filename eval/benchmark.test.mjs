@@ -55,8 +55,7 @@ test('syntheticCase builds speaker/timed reference segments from lines.tsv and w
   assert.ok(fast.segments[1].start < tc.segments[1].start, 'tempo shifts lines earlier');
 });
 
-function validReal(tmp) {
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1900', path.join(tmp, 'long.mp3')]);
+function validReal() {
   return {
     id: 'case-1', audio: 'long.mp3', coverage: ['mixed-language', 'overlap', 'accent-variation', 'noise'],
     approval: 'V1E-1234 批准紀錄',
@@ -65,13 +64,16 @@ function validReal(tmp) {
   };
 }
 
-test('validateRealCase enforces duration, coverage, reference, azure pinning and explicit approval', async () => {
+test('validateRealCase enforces duration, coverage, reference, azure pinning and explicit approval', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-real-'));
-  const good = await validateRealCase(validReal(tmp), tmp);
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  for (const file of ['long.mp3', 'short.mp3']) fs.writeFileSync(path.join(tmp, file), '');
+  const probe = async file => path.basename(file) === 'short.mp3' ? 30 : 1900;
+  const good = await validateRealCase(validReal(), tmp, probe);
   assert.deepEqual(good.issues, []);
   assert.equal(good.case.kind, 'real');
 
-  const no = (mutate, part) => validateRealCase((({ ...validReal(tmp), ...mutate() })), tmp)
+  const no = (mutate, part) => validateRealCase({ ...validReal(), ...mutate() }, tmp, probe)
     .then(r => assert.ok(r.issues.some(i => i.includes(part)), `${part}: ${r.issues}`));
   await no(() => ({ approval: '' }), 'approval');
   await no(() => ({ approval: '有人說可以' }), 'approval'); // no ticket/link/批准 wording
@@ -83,20 +85,20 @@ test('validateRealCase enforces duration, coverage, reference, azure pinning and
   await no(() => ({ reference: { segments: [{ start: 9, end: 5, speaker: '甲', text: 'x' }] } }), '時間');
 
   // short audio rejected
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '30', path.join(tmp, 'short.mp3')]);
-  const short = await validateRealCase({ ...validReal(tmp), audio: 'short.mp3' }, tmp);
+  const short = await validateRealCase({ ...validReal(), audio: 'short.mp3' }, tmp, probe);
   assert.ok(short.issues.some(i => i.includes('30–120')), short.issues.join());
 
   // symlink escape rejected
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-outside-'));
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1900', path.join(outside, 'out.mp3')]);
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outside, 'out.mp3'), '');
   fs.symlinkSync(path.join(outside, 'out.mp3'), path.join(tmp, 'link.mp3'));
-  const escaped = await validateRealCase({ ...validReal(tmp), audio: 'link.mp3' }, tmp);
+  const escaped = await validateRealCase({ ...validReal(), audio: 'link.mp3' }, tmp, probe);
   assert.ok(escaped.issues.some(i => i.includes('symlink')), escaped.issues.join());
 
   // manifest loader reports per-case issues without reading audio content
-  fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify({ cases: [validReal(tmp)] }));
-  const loaded = await loadManifest(path.join(tmp, 'manifest.json'));
+  fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify({ cases: [validReal()] }));
+  const loaded = await loadManifest(path.join(tmp, 'manifest.json'), probe);
   assert.equal(loaded.length, 1);
   assert.deepEqual(loaded[0].issues, []);
 });

@@ -48,6 +48,7 @@ try {
     pageId: args.pageId,
     token: process.env.NOTION_API_TOKEN,
     timeoutMs: Number.isFinite(args.timeoutMs) ? args.timeoutMs : undefined,
+    dataDir: process.env.DATA_DIR, // undefined falls back to the repo ./data policy
     allowReplace: args.allowReplace,
     allowFlagged: args.allowFlagged,
   });
