@@ -41,7 +41,7 @@ const fields = {
   preview: ['kind', 'override'], intake: ['kind', 'override', 'version', 'title', 'text', 'locator', 'requirements', 'organize'],
   progress: ['requirementId', 'assigneeId', 'disposition', 'reason', ...progressFields],
   queue: ['requirementId', 'attemptId', 'mode', 'version', 'override'], research: attemptFields,
-  approveImplementation: [...attemptFields, ...basisFields], implement: [...attemptFields, 'sha'], checks: candidateFields, judge: [...candidateFields, 'judge'], accept: candidateFields,
+  approveImplementation: [...attemptFields, ...basisFields], implement: [...attemptFields, 'sha'], checks: candidateFields, judge: [...candidateFields, 'judge'], accept: [...candidateFields, 'acceptanceNote'],
   importCI: [...attemptFields, 'previousSha', 'sha', 'runId'],
   saveSettings: ['kind', 'version', 'settings'], activateSettings: ['draftId', 'version'], modelStatus: ['model', 'enabled', 'version'],
   grant: ['userId', 'access', 'rights'], propose: ['requirementId', 'target'], compare: ['proposalId'], approveLearning: ['proposalId'],
@@ -61,6 +61,8 @@ const routes = settings => Object.fromEntries(Object.entries(profiles).map(([sta
   { ...models[settings[stage]], profile, provider: '本機替身', effort: '固定', simulated: true }]));
 const details = (settings, revision) => ({ ...settings, revision, routes: routes(settings) });
 const latest = requirement => requirement.attempts.at(-1);
+const privateItems = (w, uid, ownerId) => uid === ownerId ? (w.adoptedItems ?? []).filter(item => item.privateOwnerId === uid) : [];
+const privateItemFor = (w, uid, ownerId, requirementId) => privateItems(w, uid, ownerId).find(item => item.requirements.some(r => r.id === requirementId));
 const approvalReady = requirement => approvalFields.every(key => !!requirement[key]?.trim());
 const approvalMissing = '請逐項補上原始來源支持問題的證據與可核對的驗收條件';
 const resultFor = (attempt, stage) => attempt.receipts.findLast(r => r.stage === stage && r.sha === (attempt.candidate?.sha ?? null));
@@ -73,7 +75,7 @@ function routeBlock(w, kind, settings) {
 }
 
 function currentBlock(w, item, requirement, attempt, users, ownerId) {
-  if (attempt.implementationApproval && (!approvalReady(requirement)
+  if (!item.privateOwnerId && attempt.implementationApproval && (!approvalReady(requirement)
     || basisFields.some(key => (attempt.implementationApproval.basis?.[key] ?? '') !== (requirement[key] ?? '')))) {
     return '實作核准的問題證據、驗收條件或對應檢查已改變，請建立新嘗試並重新核准';
   }
@@ -98,8 +100,9 @@ function progress(w, item, requirement, users, ownerId) {
   if (resultFor(a, 'accept')) return ['已驗收', blocked ? `此驗收屬於設定 ${a.revision}。${blocked}` : '', !!blocked];
   if (blocked) return ['阻擋', blocked, true];
   if (resultFor(a, 'checks')?.outcome === 'fail') return ['阻擋', '必要檢查失敗，請修正候選'];
-  if (a.candidate) return ['待驗收', '待必要檢查、獨立 Judge 與人工驗收'];
+  if (a.candidate) return ['待驗收', item.privateOwnerId ? 'GitHub Script 與 Eval 已通過，等待人工驗收採納條件' : '待必要檢查、獨立 Judge 與人工驗收'];
   if (a.implementationApproval) return ['進行中', a.githubCI ? '等待讀回 GitHub CI' : '等待合成實作'];
+  if (item.privateOwnerId) return ['待核准', '等待人工核准採納的規劃'];
   if (a.receipts.some(r => r.stage === 'research')) return approvalReady(requirement) ? ['待核准', '等待人工核准立案與實作'] : ['待釐清', approvalMissing];
   return ['待釐清', '已入列，等待合成整理與研究'];
 }
@@ -132,7 +135,7 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
   }
 
   function queue(w, item, requirement, { revision, settings }, actor, at) {
-    const attempt = { id: randomUUID(), actor, at, workspace: item.workspace, sourceId: item.source.id,
+    const attempt = { id: randomUUID(), actor, at, workspace: item.workspace, sourceId: item.source.id ?? item.source.planId,
       sourceVersion: item.source.version, revision, settings, routes: routes(settings), grantVersion: w.access[actor]?.version ?? 0,
       modelVersions: Object.fromEntries(modelKeys(settings).map(model => [model, policy(w, model).version])), receipts: [], candidates: [],
       ...(item.workspace === 'personal' && verifyGitHub && { githubCI: true }) };
@@ -145,8 +148,12 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
     const full = allowed.length > 0;
     const people = users.filter(u => member(w, u, ownerId)).map(u => ({ id: u.id, name: u.displayName,
       assignable: rights(w, u, ownerId).includes('edit') }));
-    const adopted = user.id === ownerId ? (w.adoptedItems ?? []).filter(item => item.privateOwnerId === user.id) : [];
-    return { version: w.version, sources, rights: allowed, people,
+    const adopted = privateItems(w, user.id, ownerId).map(item => ({ ...item, requirements: item.requirements.map(requirement => {
+      if (!latest(requirement)) return requirement;
+      const [status, reason, attemptBlocked = false] = progress(w, item, requirement, users, ownerId);
+      return { ...requirement, status, reason, attemptBlocked };
+    }) }));
+    return { version: w.version, sources, rights: allowed, people, ...(user.id === ownerId && { privateCI: !!verifyGitHub }),
       items: [...w.items.map(({ preview, ...item }) => ({ ...item, ...(full && { preview }), requirements: item.requirements.map(requirement => {
         const [status, reason, attemptBlocked = false] = progress(w, item, requirement, users, ownerId);
         if (full) return { ...requirement, status, reason, attemptBlocked };
@@ -277,8 +284,11 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
       return proposal;
     }
 
-    const item = w.items.find(x => x.requirements.some(r => r.id === b.requirementId));
-    need(item, 404, '找不到這個工作區的需求');
+    const privateItem = privateItemFor(w, user.id, ownerId, b.requirementId);
+    const item = privateItem ?? w.items.find(x => x.requirements.some(r => r.id === b.requirementId));
+    need(item && (!privateItem || ['queue', 'approveImplementation', 'importCI', 'accept'].includes(op)), 404, '找不到這個工作區的需求');
+    if (privateItem) need(verifyGitHub, 409, '請先啟用個人 GitHub CI 讀回');
+    if (!privateItem && op === 'accept') need(!Object.hasOwn(b, 'acceptanceNote'), 400, '操作含有未核准欄位');
     const requirement = item.requirements.find(r => r.id === b.requirementId);
     const a = latest(requirement);
     if (op === 'progress') {
@@ -324,8 +334,10 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
         need(!blocked, 409, blocked);
         return queue(w, item, requirement, a, user.id, at);
       }
+      if (privateItem) need(!Object.hasOwn(b, 'override'), 400, '私人項目請使用目前入口設定');
       const selected = effective(w, item.source.kind, b.override);
       need(!selected.blocked, 422, selected.blocked);
+      if (privateItem) need(selected.settings.eval === 'core-v1', 409, '固定 GitHub Eval 無法取代此入口要求的 Eval');
       return queue(w, item, requirement, selected, user.id, at);
     }
 
@@ -360,6 +372,12 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
         receipt('intake', 'pass', '已保留貼上的來源與定位', a.routes.model);
         return receipt('research', 'pass', '合成研究完成，等待人工核准', a.routes.research);
       case 'approveImplementation':
+        if (privateItem) {
+          need(!a.implementationApproval && basisFields.every(key => !Object.hasOwn(b, key)), 409, '請核准採納時保存的規劃，每次嘗試只核准一次');
+          a.implementationApproval = receipt('approveImplementation', 'pass', '已人工核准採納的規劃與驗收條件');
+          a.implementationApproval.simulated = false;
+          return a.implementationApproval;
+        }
         need(a.receipts.some(r => r.stage === 'research') && !a.implementationApproval, 409, '須先完成研究，且每次嘗試只核准一次');
         if (a.githubCI) need(a.settings.eval === 'core-v1' && checkFields.every(key => !requirement[key]), 409, '真實 CI 試作不代替入口要求或加選的本機規則');
         need(approvalReady(requirement), 409, approvalMissing);
@@ -387,7 +405,7 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
         need(a.implementationApproval, 409, '缺少人工實作核准');
         need(b.previousSha === (a.candidate?.sha ?? null), 409, '目前候選已變更，請重新讀取');
         need(!a.candidate || resultFor(a, 'checks')?.outcome === 'fail', 409, '只有未讀回或檢查失敗的候選可以更新');
-        const used = w.items.some(item => item.requirements.some(r => r.attempts.some(attempt =>
+        const used = [...w.items, ...privateItems(w, user.id, ownerId)].some(item => item.requirements.some(r => r.attempts.some(attempt =>
           attempt.receipts.some(r => r.github && (r.sha === b.sha || r.github.runId === b.runId)))));
         need(!used, 409, '此候選 SHA 或 CI run 已在工作區使用');
         if (!ciRead) return;
@@ -416,6 +434,11 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
       }
       case 'accept':
         need(!resultFor(a, 'accept'), 409, '此候選已人工驗收');
+        if (privateItem) {
+          need(resultFor(a, 'checks')?.outcome === 'pass', 409, '須先通過目前候選的 GitHub Script 與 Eval');
+          const note = text(b.acceptanceNote, '人工驗收紀錄', 1500);
+          return Object.assign(receipt('accept', 'pass', note), { simulated: false });
+        }
         need(resultFor(a, 'checks')?.outcome === 'pass' && resultFor(a, 'judge')?.outcome === 'pass', 409, '須有目前候選的必要檢查與獨立 Judge 通過回執');
         return receipt('accept', 'pass', '已人工驗收目前候選');
     }
@@ -495,6 +518,7 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
       const ownerId = ownerOf(w, users);
       need(member(w, user, ownerId), 404, '找不到工作區');
       const at = nowIso();
+      const privateItem = privateItemFor(w, uid, ownerId, body.requirementId);
       const requirement = w.items.flatMap(i => i.requirements).find(r => r.id === body.requirementId);
       const event = { at, by: uid, action: Object.hasOwn(operations, body.action) ? body.action : 'rejected',
         ...(requirement && { requirementId: requirement.id }),
@@ -502,12 +526,12 @@ export function createFactoryTrial({ dataDir, db, nowIso, need, verifyGitHub }) 
         ...(w.proposals.some(p => p.id === body.proposalId) && { proposalId: body.proposalId }) };
       try {
         const result = operate(w, key, body, user, users, ownerId, at, ciRead);
-        if (body.action !== 'preview') w.audit.push({ ...event, outcome: result?.blocked ? 'blocked' : 'recorded',
+        if (!privateItem && body.action !== 'preview') w.audit.push({ ...event, outcome: result?.blocked ? 'blocked' : 'recorded',
           ...(result?.blocked && { reason: result.blocked }), ...(body.action === 'grant' && { grant: result }) });
         return { status: 200, body: result };
       } catch (error) {
         if (!error.status) throw error;
-        w.audit.push({ ...event, outcome: 'blocked', reason: error.message });
+        if (!privateItem) w.audit.push({ ...event, outcome: 'blocked', reason: error.message });
         return { status: error.status, body: { error: error.message } };
       }
     });

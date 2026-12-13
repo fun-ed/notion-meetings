@@ -73,10 +73,11 @@ export async function renderFactory(root, { api, json, esc, dt, tag }, settingsF
   }
 
   function adoptedItem(item) {
-    const { source, requirements: [{ description, plan }] } = item;
-    return detail(item.id, `<strong>${esc(item.title)}</strong> ${tag(['私人草稿', 'gray'])}`,
+    const { source, requirements: [r] } = item;
+    const { description, plan } = r;
+    const a = r.attempts.at(-1);
+    return detail(item.id, `<strong>${esc(item.title)}</strong> ${tag([r.status ?? '私人草稿', r.status === '已驗收' ? 'green' : 'gray'])}`,
       `<p>${esc(description)}</p>
-      <p class="muted">未入列。實作與驗收需另行人工核准。</p>
       ${deflist([['已確認專案', plan.project], ['專案確認時間', dt(plan.confirmedAt)], ['採納時間', dt(item.at)]])}
       <h3>實作規劃草稿</h3><ol>${plan.steps.map(step => `<li>${esc(step)}</li>`).join('')}</ol>
       <h3>驗收條件草稿</h3><ol>${plan.acceptanceCriteria.map(({ given, when, then }) =>
@@ -84,7 +85,34 @@ export async function renderFactory(root, { api, json, esc, dt, tag }, settingsF
       <p><a href="#${esc(source.meetingId)}:review">查看來源會議檢討</a></p>
       ${detail(`source-${item.id}`, '採納時的引用與版本', deflist([['需求引用行', source.requirementLines.join('、')],
         ['規劃引用行', source.planLines.join('、')], ['需求 ID', source.requirementId], ['規劃回合 ID', source.planId],
-        ['會議脈絡雜湊', source.contextHash], ['逐字稿雜湊', source.transcriptHash]]))}`);
+        ['會議脈絡雜湊', source.contextHash], ['逐字稿雜湊', source.transcriptHash]]))}
+      <h3>CI 與人工驗收</h3>${adoptedCI(r, a)}`);
+  }
+
+  function importCIForm(binding, a, privateItem = false) {
+    return `<form class="row" data-form="importCI" data-body="${esc(JSON.stringify({ ...binding, previousSha: a.candidate?.sha ?? null }))}">
+      ${privateItem ? '<p class="muted">測試庫只使用合成候選。請勿放入會議內容、採納規劃或人工驗收紀錄。</p>' : ''}
+      <p>在測試庫的 <code>candidate.json</code> 將 <code>factoryAttemptId</code> 設為 <code>${esc(a.id)}</code>，核准後推送候選並等待 GitHub 執行完畢。</p>
+      ${input('sha', '候選 Git commit SHA', '', true)}${input('runId', 'GitHub Actions run ID', '', true)}<button type="submit">讀回 GitHub CI</button></form>`;
+  }
+
+  function adoptedCI(r, a) {
+    const binding = a && { requirementId: r.id, attemptId: a.id, revision: a.revision };
+    const current = stage => a?.receipts.findLast(e => e.stage === stage && e.sha === a.candidate?.sha);
+    const check = current('checks');
+    const accepted = current('accept');
+    const enabled = state.privateCI && can('execute');
+    const ready = enabled && !r.attemptBlocked;
+    return `<p class="muted">${esc(r.reason || (a ? '' : '未入列。'))}${state.privateCI ? '' : '請設定 GitHub CI 唯讀憑證。'}</p>
+      ${check ? `<p>候選 <code>${esc(check.sha)}</code></p>${ciLink(check.github)}${checkResults(check.checks)}` : ''}
+      ${enabled && (!a || r.attemptBlocked) ? actionButton('queue', { requirementId: r.id, attemptId: a?.id ?? null, version: state.version, mode: 'current' }, a ? '重新建立 CI 嘗試' : '建立 CI 嘗試') : ''}
+      ${ready && a && !a.implementationApproval && can('approveImplementation') ? actionButton('approveImplementation', binding, '人工核准採納規劃') : ''}
+      ${ready && a?.implementationApproval && (!check || check.outcome === 'fail') ? importCIForm(binding, a, true) : ''}
+      ${ready && check?.outcome === 'pass' && !accepted && can('approveAcceptance') ? `<form data-form="accept" data-body="${esc(JSON.stringify({ ...binding, sha: a.candidate.sha }))}">
+        <label>人工驗收紀錄<textarea name="acceptanceNote" rows="3" maxlength="1500" required placeholder="逐項記錄採納條件的實際驗收結果"></textarea></label>
+        <button type="submit">確認人工驗收</button></form>` : ''}
+      ${a ? detail(`history-${r.id}`, `CI 嘗試與回執（${r.attempts.length} 次）`, r.attempts.slice().reverse().map(attempt =>
+        detail(attempt.id, `設定 ${esc(attempt.revision)}　${esc(dt(attempt.at))}`, renderReceipts(attempt.receipts))).join('')) : ''}`;
   }
 
   function requirement(item, r) {
@@ -103,9 +131,7 @@ export async function renderFactory(root, { api, json, esc, dt, tag }, settingsF
       ${can('execute') && a?.candidate && !a.githubCI && !check ? actionButton('checks', head, '補跑必要檢查', 'primary') : ''}
       ${can('approveAcceptance') && a?.candidate && !receipt('accept') && (!a.githubCI || (check?.outcome === 'pass' && receipt('judge')?.outcome === 'pass')) ? actionButton('accept', head) : ''}
       ${can('edit') && !r.attemptBlocked && !a?.githubCI && a?.receipts.some(e => e.stage === 'checks' && e.outcome === 'fail') && receipt('accept') ? actionButton('propose', { requirementId: r.id, target: 'prompt' }) : ''}
-      </div>${github ? `<form class="row" data-form="importCI" data-body="${esc(JSON.stringify({ ...binding, previousSha: a.candidate?.sha ?? null }))}">
-      <p>在測試庫的 <code>candidate.json</code> 將 <code>factoryAttemptId</code> 設為 <code>${esc(a.id)}</code>，核准後推送候選並等待 GitHub 執行完畢。</p>
-      ${input('sha', '候選 Git commit SHA', '', true)}${input('runId', 'GitHub Actions run ID', '', true)}<button type="submit">讀回 GitHub CI</button></form>` : ''}
+      </div>${github ? importCIForm(binding, a) : ''}
       ${can('execute') && a?.candidate && !receipt('judge') && (!a.githubCI || check?.outcome === 'pass') ? `<form class="row" data-form="judge" data-body="${esc(JSON.stringify(head))}">
       <label>Judge 模型<select name="judge">${opts(Object.fromEntries(state.options.judge.map(v => [v, label('judge', v)])), a.settings.judge)}</select></label>
       <button type="submit">執行獨立 Judge</button></form>` : ''}
@@ -142,7 +168,7 @@ export async function renderFactory(root, { api, json, esc, dt, tag }, settingsF
   const ciLink = ci => ci ? `<p><a href="${esc(ci.url)}" target="_blank" rel="noopener noreferrer">GitHub Actions run ${esc(ci.runId)}（第 ${esc(ci.runAttempt)} 次）</a></p>` : '';
 
   function renderReceipts(receipts) {
-    return receipts.length ? `<ol>${receipts.map(r => `<li>${esc(actionNames[r.stage])} ${checkTag(r.outcome)} <span class="muted">${r.github ? 'GitHub CI 回執' : '合成回執'}</span> ${esc(r.message)}
+    return receipts.length ? `<ol>${receipts.map(r => `<li>${esc(actionNames[r.stage])} ${checkTag(r.outcome)} <span class="muted">${r.github ? 'GitHub CI 回執' : r.simulated === false ? '人工紀錄' : '合成回執'}</span> ${esc(r.message)}
       ${r.route ? `<div class="muted">${esc(r.route.model)}（${esc(r.route.family)}／${esc(r.route.profile)}）</div>` : ''}
       ${r.sha ? `<div class="muted">候選 ${esc(r.sha)}</div>` : ''}
       ${r.basis ? deflist([['核准來源', r.basis.locator], ['核准時的問題證據', r.basis.problemEvidence], ['核准時的驗收條件', r.basis.acceptanceCriteria],
@@ -313,6 +339,7 @@ export async function renderFactory(root, { api, json, esc, dt, tag }, settingsF
       case 'progress': submit('progress', { ...data, assigneeId: data.assigneeId || null, requirementId: id }); return;
       case 'judge': submit('judge', { ...JSON.parse(form.dataset.body), judge: data.judge }); return;
       case 'importCI': submit('importCI', { ...JSON.parse(form.dataset.body), sha: data.sha.trim(), runId: data.runId.trim() }); return;
+      case 'accept': submit('accept', { ...JSON.parse(form.dataset.body), acceptanceNote: data.acceptanceNote.trim() }); return;
       case 'rollback': submit('rollback', { proposalId: id, reason: data.reason, version: state.version });
     }
   });

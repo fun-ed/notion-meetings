@@ -410,6 +410,95 @@ test('真實 CI 證據只提交到仍有效的嘗試，並以人工驗收結束'
   assert.equal((await call(undefined)).items[0].requirements[1].attempts.some(a => a.candidate), false);
 });
 
+test('私人採納規劃的 CI 保留兩輪證據，通過後須記錄人工驗收', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'meetings-private-ci-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const owner = { id: 'owner', role: 'admin' };
+  const editor = { id: 'editor', role: 'member' };
+  const users = [owner];
+  const calls = [];
+  const config = { dataDir, db: { read: async () => ({ users }) }, nowIso: () => '2026-12-13T07:15:00Z',
+    need: (ok, status, message) => { if (!ok) throw Object.assign(new Error(message), { status }); } };
+  const api = createFactoryTrial({ ...config, verifyGitHub: async (sha, runId, attemptId) => {
+    calls.push({ sha, runId, attemptId });
+    const outcome = runId === '101' ? 'fail' : 'pass';
+    return { sha, runId, runAttempt: 1, createdAt: '2026-12-13T07:15:01Z', outcome,
+      url: `https://github.com/fun-ed/software-factory-ci-sandbox/actions/runs/${runId}`,
+      checks: [{ name: 'Factory Script', outcome: 'pass' }, { name: 'Factory Eval', outcome }] };
+  } });
+  const readDraft = async () => ({ title: '私人合成規劃', source: { kind: 'transcript', meetingId: randomUUID(), requirementId: 'draft',
+    planId: 'private-plan', requirementLines: [1], planLines: [1] }, requirements: [{ id: 'draft', title: '私人合成規劃', description: '不送往 GitHub 的內容',
+    disposition: 'open', attempts: [], plan: { project: '私人專案', steps: ['合成步驟'], confirmedAt: '2026-12-13T07:14:00Z',
+      acceptanceCriteria: [{ given: '合成來源', when: '開啟連結', then: '可看到對應片段' }] } }] });
+  const draft = await readDraft();
+  const { previewHash } = await api.adopt(owner.id, async () => draft);
+  const { itemId } = await api.adopt(owner.id, async () => draft, previewHash);
+  const action = async (action, payload, status = 200, uid = owner.id, backend = api) => {
+    const result = await backend('personal', uid, { action, ...payload });
+    assert.equal(result.status, status, JSON.stringify(result.body));
+    return result.body;
+  };
+  const read = async (uid = owner.id) => (await api('personal', uid)).body;
+  const requirement = async () => (await read()).items[0].requirements[0];
+  users.push(editor);
+  await action('grant', { userId: editor.id, access: true, rights: ['execute', 'approveImplementation', 'approveAcceptance'] });
+  const queue = { requirementId: 'draft', attemptId: null, mode: 'current', version: 1 };
+  await action('queue', queue, 409, owner.id, createFactoryTrial(config));
+  await action('queue', queue, 404, editor.id);
+  assert.deepEqual((await requirement()).attempts, []);
+  await action('queue', queue);
+  const bind = binding(await requirement());
+  const failed = { ...bind, previousSha: null, sha: 'a'.repeat(40), runId: '101' };
+  await action('importCI', failed, 409);
+  await action('importCI', failed, 404, editor.id);
+  assert.deepEqual(calls, []);
+  await action('approveImplementation', bind);
+  await action('judge', { ...bind, sha: failed.sha }, 404);
+  assert.equal((await action('importCI', failed)).outcome, 'fail');
+  assert.equal((await requirement()).status, '阻擋');
+  await action('accept', { ...bind, sha: failed.sha, acceptanceNote: '未通過' }, 409);
+  const passed = { ...bind, previousSha: failed.sha, sha: 'b'.repeat(40), runId: '102' };
+  assert.equal((await action('importCI', passed)).outcome, 'pass');
+  assert.equal((await requirement()).status, '待驗收');
+  assert.deepEqual(calls, [failed, passed].map(({ sha, runId, attemptId }) => ({ sha, runId, attemptId })));
+  const head = { ...bind, sha: passed.sha };
+  await action('accept', { ...head, sha: failed.sha, acceptanceNote: '候選已過期' }, 409);
+  await action('accept', { ...head, acceptanceNote: ' ' }, 400);
+  await action('accept', { ...head, acceptanceNote: '片段可由人工開啟並核對' }, 404, editor.id);
+  const dom = new JSDOM('<main></main>');
+  const originalFormData = globalThis.FormData;
+  globalThis.FormData = dom.window.FormData;
+  t.after(() => { globalThis.FormData = originalFormData; dom.window.close(); });
+  const root = dom.window.document.querySelector('main');
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  await renderFactory(root, uiOptions(async (route, opts) => {
+    if (route === trialPath) return [{ id: 'personal', label: '私人' }];
+    if (!opts) return read();
+    const { action: operation, ...payload } = JSON.parse(opts.body);
+    return action(operation, payload);
+  }), false, itemId);
+  assert.match(root.textContent, /等待人工驗收採納條件/);
+  assert.equal(root.querySelector('[data-form="accept"] textarea').required, true);
+  assert.equal(root.querySelector('[data-form="judge"]'), null);
+  assert.equal(root.querySelector('[data-form="importCI"]'), null);
+  const form = root.querySelector('[data-form="accept"]');
+  form.elements.acceptanceNote.value = '片段可由人工開啟並核對';
+  await new Promise(resolve => {
+    const observer = new dom.window.MutationObserver(() => {
+      if (!root.querySelector('[data-form="accept"]')) { observer.disconnect(); resolve(); }
+    });
+    observer.observe(root, { subtree: true, childList: true });
+    form.requestSubmit(form.querySelector('button'));
+  });
+  const accepted = await requirement();
+  assert.equal(accepted.status, '已驗收');
+  assert.equal(accepted.attempts[0].receipts.at(-1).simulated, false);
+  assert.deepEqual(accepted.attempts[0].receipts.filter(r => r.github).map(r => r.outcome), ['fail', 'pass']);
+  const shared = await read(editor.id);
+  assert.deepEqual(shared.items, []);
+  assert.doesNotMatch(JSON.stringify(shared.audit), /draft|private-plan|片段可由人工開啟/);
+});
+
 test('Script 與 Eval 獨立判定輸出，入口要求和加選 Eval 去重', () => {
   const item = { title: '合成標題', source: { id: 'source-fixture', locator: '合成定位' } };
   const corrected = factoryOutput(item, 2);
@@ -651,7 +740,7 @@ test('採納私人規劃須明確確認、檢查來源版本並只儲存一筆�
 
   await grant(editor, ['edit', 'execute', 'approveImplementation', 'approveAcceptance'], true, 'personal');
   for (const action of ['progress', 'queue', 'research', 'approveImplementation', 'implement', 'importCI', 'checks', 'judge', 'accept', 'propose']) {
-    await op(owner, action, { requirementId: draft.id }, 404, 'personal');
+    await op(owner, action, { requirementId: draft.id }, ['queue', 'approveImplementation', 'importCI', 'accept'].includes(action) ? 409 : 404, 'personal');
     await op(editor, action, { requirementId: draft.id }, 404, 'personal');
   }
   for (const actor of [viewer, editor]) {
