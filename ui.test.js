@@ -669,7 +669,10 @@ test('view, comment and readonly users can ask and clear private reviews without
 
 test('admin sections collapse, preserve open state and keep hidden settings in saves', async () => {
   let saved;
-  const learned = { terms: [{ term: 'SyntheticTerm', source: 'manual', addedAt: '2026-11-10T10:00:00+08:00', enabled: true }], bench: { cases: [], runs: [] } };
+  const source = `meeting:${meetingFixture().id}`;
+  const learned = { terms: [{ term: 'SyntheticTerm', source, addedAt: '2026-11-10T10:00:00+08:00', enabled: true },
+    { term: 'SecondTerm', source, addedAt: '2026-11-10T10:00:00+08:00', enabled: false }],
+  transcription: { candidates: 1, limit: 200 }, bench: { cases: [], runs: [] } };
   const { dom, context, set } = fullUiContext(async (path, options = {}) => {
     if (path === '/api/learned') return apiResponse(learned);
     if (path === '/api/admin/ai') { saved = JSON.parse(options.body); return apiResponse(saved); }
@@ -681,6 +684,9 @@ test('admin sections collapse, preserve open state and keep hidden settings in s
     agents: [{ id: 'test-agent', name: 'Test agent', enabled: true, model: '', effort: '', skills: [], builtin: false }], uses: {},
   } });
   await context.renderLearnAdmin();
+  assert.match(dom.window.document.querySelector('#admin-terms summary').textContent, /1 組來源，1 個共用辨識術語/);
+  assert.equal(dom.window.document.querySelectorAll('#admin-terms tbody th[scope="rowgroup"]').length, 1);
+  assert.equal(dom.window.document.querySelector('#admin-terms tbody th').rowSpan, 2);
   context.renderAIAdmin();
   for (const id of ['admin-terms', 'admin-bench', 'admin-models', 'admin-agents']) {
     const details = dom.window.document.getElementById(id);

@@ -296,7 +296,7 @@ async function transcribe(m, log = []) {
     // A benchmark and normal processing may transcode the same meeting concurrently.
     await promisify(execFile)('ffmpeg', ['-y', '-loglevel', 'error', '-i', path.join(dir(m.id), m.file),
       '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', mp3], { timeout: 120_000 });
-    const terms = externalTerms(await knowledge(), 'asr', mergeTerms(await termsFor(m, ['asr']), m.participants ?? []));
+    const terms = await transcriptionTerms(m);
     return await requestTranscription(await fsp.readFile(mp3), m.lang, terms, log, m.id);
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
@@ -425,7 +425,7 @@ export async function debugTranscription() {
     const mp3 = path.join(tmp, 'test.mp3'), log = [];
     await promisify(execFile)('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1', '-b:a', '48k', mp3]);
     checks.push({ name: 'ffmpeg', ok: true, message: '已產生 1 秒靜音測試檔，不讀取會議錄音。' });
-    await requestTranscription(await fsp.readFile(mp3), 'zh-TW', await termsFor({}, ['asr']), log);
+    await requestTranscription(await fsp.readFile(mp3), 'zh-TW', await transcriptionTerms({}), log);
     checks.push({ name: '轉錄 API', ok: true, message: `ZDR、分講者與團隊術語請求成功；術語 ${log[0].phraseCount} 個；耗時 ${log[0].ms} ms。${log[0].warning ?? ''}`, usage: log[0] });
   } catch (e) {
     checks.push({ name: checks.at(-1).name === 'ffmpeg' ? '轉錄 API' : 'ffmpeg', ok: false,
@@ -730,9 +730,13 @@ const MAX_PHRASES = 500;
 // The meeting's own terms first, then team terms; case-insensitive dedupe.
 export function mergeTerms(meetingTerms, teamTerms, max = MAX_PHRASES) {
   const seen = new Set();
-  return [...meetingTerms, ...teamTerms].filter(t => { const k = t.toLowerCase(); return !seen.has(k) && seen.add(k); }).slice(0, max);
+  return [...meetingTerms, ...teamTerms].map(t => t.trim()).filter(t => {
+    const key = t.toLowerCase();
+    return t && !seen.has(key) && seen.add(key);
+  }).slice(0, max);
 }
-const teamTerms = async () => (await learned.read()).terms.filter(t => t.enabled !== false).map(t => t.term);
+const enabledTeamTerms = entries => entries.filter(t => t.enabled !== false && typeof t.term === 'string').map(t => t.term);
+const teamTerms = async () => enabledTeamTerms((await learned.read()).terms);
 const knowledge = () => knowledgeFile.read().catch(() => ({})); // a broken file must not stop transcription
 const knowledgeTerms = async () => { const g = (await knowledge()).glossary; return Array.isArray(g) ? g.map(x => x?.term).filter(t => typeof t === 'string' && t) : []; };
 const termsFor = async (m, channels) => {
@@ -741,6 +745,13 @@ const termsFor = async (m, channels) => {
   const approved = externalKnowledge(local, channels).glossary.map(e => e.term).filter(t => typeof t === 'string');
   return mergeTerms(externalTerms(local, channels, parseTerms(m.glossary)), externalTerms(local, channels, approved));
 };
+
+async function transcriptionTerms(meeting) {
+  const local = await knowledge();
+  const shared = externalKnowledge(local, 'asr').glossary.map(entry => entry.term).filter(term => typeof term === 'string');
+  const meetingTerms = [...parseTerms(meeting.glossary), ...(meeting.participants ?? [])];
+  return mergeTerms(externalTerms(local, 'asr', [...meetingTerms, ...shared]), [], Infinity);
+}
 
 // Every term a meeting uses becomes a team term (new ones only), so later meetings get it without retyping.
 async function learnTerms(terms, source, userId) {
@@ -2048,7 +2059,9 @@ async function route(req, res) {
     const isAdmin = user.role === 'admin';
     if (!id && req.method === 'GET') {
       const d = await learned.read();
-      return send(res, 200, isAdmin ? d : { terms: d.terms.filter(t => t.enabled !== false).map(t => ({ term: t.term })) });
+      if (!isAdmin) return send(res, 200, { terms: enabledTeamTerms(d.terms).map(term => ({ term })) });
+      const candidates = (await transcriptionTerms({})).length;
+      return send(res, 200, { ...d, transcription: { candidates, limit: MAX_TRANSCRIPTION_PHRASES } });
     }
     if (id === 'terms' && req.method === 'POST') {
       need(user.role !== 'readonly', 403, '唯讀帳號不能新增術語');

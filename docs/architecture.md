@@ -131,13 +131,13 @@ data/learned.json（jsonStore，修改排隊執行）
   bench    {cases[{meetingId, frozenAt, frozenBy}], runs[], running?, lastError?}
 
 transcribeClean(m)：processMeeting 與 benchmark 共用
-  transcribe：phraseList＝mergeTerms(會議術語, 啟用的團隊術語＋knowledge.json 的術語)＋參與者名字，送 API 前只取前 200 個
-  → OpenCC → correctTerms（同一份合併術語，不含參與者名字；附 knowledge.json 的別名）→ flagForeignScript（中文會議裡的韓文、假名後加【?】）
+  transcribe：依會議術語、參與者、knowledge.json 中獲 ASR 外送核准的共用術語排序，套用外送篩選並去重後取前 200 個
+  → OpenCC → correctTerms（會議術語、允許送校對模型的 knowledge.json 術語與別名）→ flagForeignScript（中文會議裡的韓文、假名後加【?】）
     （校對合併清單仍以 500 個為上限；超過轉錄上限時不刪資料，記錄略過數量與警告）
 summarizing：summarize() 與 suggestSpeakers() 同時執行；建議失敗不影響會議
 ```
 
-- **團隊術語**：建立會議或修改 `glossary` 時，`learnTerms()` 把新詞加進 `terms`（不分大小寫去重）。
+- **團隊術語**：建立會議或修改 `glossary` 時，`learnTerms()` 把新詞加進 `terms`（不分大小寫去重）。啟用只影響本機團隊術語庫。跨會議外送只讀取 `knowledge.json` 中 `scope` 為 `external-provider-approved` 且 `destinations` 包含 `asr` 的條目。管理後台依來源分組，並顯示已獲 ASR 核准的共用詞數。
 - **講者建議**：`suggestSpeakers()` 只處理還沒命名的講者。
   - 候選名字＝參與者＋名錄人員＋名錄裡的 Y leader。
   - Claude 以 effort low 回 JSON。`cleanHints()` 只保留候選名單裡的名字、一位講者一個建議、行號在範圍內的結果。

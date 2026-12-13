@@ -443,7 +443,7 @@ const usageLine = t => `${t.calls} 次 · 輸入 ${num(inTotal(t))}／輸出 ${n
 const prop = (icon, label, html) => `<div class="prop"><span>${icon} ${label}</span><div>${html}</div></div>`;
 let rate = +localStorage.getItem('rate') || 1, activeSeg = 0, pick = null; // pick: open speaker range picker {from, to}
 let meetings = [], current = null, pollTimer = null, tab = 'summary', showRaw = false, tidyView = localStorage.getItem('tidy') !== '0', searchQ = '', searchTimer;
-let me = null, authInfo = {}, aiCfg = { models: [], agents: [] }, teamTerms = []; // teamTerms: enabled team glossary (learning loop P1)
+let me = null, authInfo = {}, aiCfg = { models: [], agents: [] };
 let reviewStates = new Map(), reviewPromptsCache = null, reviewPromptsUserId = null, reviewPromptRequest = null, reviewAccountId = null, reviewEpoch = 0;
 function resetReviewData(accountId = null) {
   reviewEpoch++;
@@ -544,7 +544,6 @@ async function boot() {
   if (!me) return showLogin();
   renderWho();
   loadDir().catch(() => {}); // feeds speaker-name autocomplete
-  loadTeamTerms().catch(() => {});
   aiCfg = await api('/api/ai');
   if (me.mustChangePassword && location.hash !== '#me') location.hash = 'me'; else route();
 }
@@ -651,15 +650,19 @@ async function renderLearnAdmin(msg = '') {
   if (!meetings.length) await refreshList();
   const d = await api('/api/learned'), byId = Object.fromEntries(meetings.map(m => [m.id, m]));
   const src = s => s.startsWith('meeting:') ? `<a href="#${esc(s.slice(8))}">📄 ${esc(byId[s.slice(8)]?.title ?? '會議')}</a>` : '手動加入';
+  const groups = Map.groupBy(d.terms, t => t.source || 'manual');
+  const { candidates, limit = 200 } = d.transcription ?? {};
   const pct = v => (v == null ? '—' : `${v}%`);
   $('#learn-admin').innerHTML = `<h2 class="h2">🧠 學習</h2>
-    <p class="muted">團隊術語會在每場轉錄時加入 MAI 術語清單與 Claude 校對；會議的術語會自動加進來。停用的術語不套用。設計見 docs/plans/2026-10-21-learning-loop.md。</p>
-    <details class="group" id="admin-terms" ${$('#admin-terms')?.open ? 'open' : ''}><summary><b>團隊術語（${d.terms.filter(t => t.enabled !== false).length} 個啟用）</b></summary>
+    <p class="muted">轉錄會自動合併會議術語、參與者與知識庫中獲 ASR 外送核准的共用術語。團隊術語的啟用狀態不會授予外送權限。重複術語只計一次，每次最多送 ${limit} 個，會議術語優先。</p>
+    <details class="group" id="admin-terms" ${$('#admin-terms')?.open ? 'open' : ''}><summary><b>團隊術語（${groups.size} 組來源${candidates == null ? '' : `，${candidates} 個共用辨識術語`}）</b></summary>
     <div class="learn-row"><input aria-label="新增團隊術語" placeholder="新增術語，用逗號分隔" onchange="adminAddTerm(this)"> <span class="muted">${esc(msg)}</span></div>
-    <table class="db"><thead><tr><th>術語</th><th>來源</th><th>加入時間</th><th>啟用</th><th></th></tr></thead><tbody>
-    ${d.terms.map(t => `<tr><td>${esc(t.term)}</td><td>${src(t.source)}</td><td class="nowrap">${dt(t.addedAt)}</td>
+    <table class="db"><thead><tr><th>來源</th><th>術語</th><th>加入時間</th><th>啟用</th><th></th></tr></thead>
+    ${[...groups].map(([source, terms]) => `<tbody>${terms.map((t, i) => `<tr>
+      ${i === 0 ? `<th scope="rowgroup" rowspan="${terms.length}">${src(source)}（${terms.filter(term => term.enabled !== false).length}/${terms.length} 啟用）</th>` : ''}
+      <td>${esc(t.term)}</td><td class="nowrap">${dt(t.addedAt)}</td>
       <td><input type="checkbox" aria-label="啟用 ${esc(t.term)}" ${t.enabled !== false ? 'checked' : ''} onchange="adminTerm(${esc(JSON.stringify(t.term))}, this.checked)"></td>
-      <td><button class="ghost" onclick="adminTerm(${esc(JSON.stringify(t.term))}, null)">刪除</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">還沒有團隊術語</td></tr>'}</tbody></table>
+      <td><button class="ghost" onclick="adminTerm(${esc(JSON.stringify(t.term))}, null)">刪除</button></td></tr>`).join('')}</tbody>`).join('') || '<tbody><tr><td colspan="5" class="muted">還沒有團隊術語</td></tr></tbody>'}</table>
     </details>
     <details class="group" id="admin-bench" ${$('#admin-bench')?.open ? 'open' : ''}><summary><b>Benchmark</b></summary>
     <p class="muted">在會議的逐字稿分頁校正講者後「凍結為 benchmark」。執行時用目前的設定重新轉錄每場凍結的會議（會呼叫 OpenRouter 與 Claude），不會改動會議本身。講者正確率只計輸出與參考實際重疊、而且講者配對正確的時間；CER 去掉空白與標點、簡繁統一後計算。＊整體分數依各場參考語音的時長加權。設定欄的端點、提示、術語是雜湊值，用來比對兩次執行的設定是否相同。</p>
@@ -674,13 +677,13 @@ async function renderLearnAdmin(msg = '') {
   if (d.bench.running) setTimeout(() => location.hash === '#admin' && renderLearnAdmin(), 5000);
 }
 async function adminAddTerm(input) {
-  try { await api('/api/learned/terms', json('POST', { term: input.value })); renderLearnAdmin('已加入'); loadTeamTerms(); } catch (e) { alert(e.message); }
+  try { await api('/api/learned/terms', json('POST', { term: input.value })); renderLearnAdmin('已加入'); } catch (e) { alert(e.message); }
 }
 async function adminTerm(term, enabled) {
   try {
     if (enabled === null) { if (!confirm(`刪除團隊術語「${term}」？`)) return; await api(`/api/learned/terms?term=${encodeURIComponent(term)}`, { method: 'DELETE' }); }
     else await api('/api/learned/terms', json('PATCH', { term, enabled }));
-    renderLearnAdmin(); loadTeamTerms();
+    renderLearnAdmin();
   } catch (e) { alert(e.message); }
 }
 async function runBench() {
@@ -2192,7 +2195,7 @@ function render(m) {
       ${prop('🏢', '團隊', [...m.teams.map(teamLink), ...uniq(m.people.map(p => p.leader)).map(leaderLink)].join('') || '<span class="muted">講者改成名錄裡的名字後會自動帶出</span>')}
       ${prop('🌐', '轉錄語言', `<select id="lang" aria-label="轉錄語言" onchange="patch({ lang: this.value }).catch(e => alert(e.message))" ${busy || uploading ? 'disabled' : ''}>${LANGS.map(([v, t]) => `<option value="${v}" ${m.lang === v ? 'selected' : ''}>${t}</option>`).join('')}</select>` + (m.language ? ` <span class="muted">偵測為 ${esc(m.language)}</span>` : ''))}
       ${prop('📖', '術語', `<textarea rows="1" aria-label="術語" placeholder="空白" onchange="patch({ glossary: this.value })">${esc(m.glossary)}</textarea>`
-        + (teamTerms.length ? `<span class="muted" title="${esc(teamTerms.join('、'))}">另有 ${teamTerms.length} 個團隊術語；轉錄最多送 200 個，以這場會議的術語優先，校對清單不受此限制。</span>` : ''))}
+        + '<span class="muted">轉錄時自動合併獲 ASR 外送核准的共用術語，去重後最多 200 個，以這場會議的術語優先。</span>')}
       ${prop('📎', '媒體', m.sections.length ? `${m.sections.length} 個檔案` : '<span class="muted">尚未加入，可先寫筆記</span>')}
       ${(m.usage ?? []).length ? prop('📊', 'AI 用量', `${usageLine(totalOf(m.usage))}<details><summary class="muted">每次呼叫明細</summary>${usageRows([...m.usage].reverse())}</details>`) : ''}
       ${prop('🔒', '權限', m.perm === 'owner'
@@ -2358,8 +2361,6 @@ async function setTags(tags) {
   render(current);
 }
 
-async function loadTeamTerms() { teamTerms = (await api('/api/learned')).terms.filter(t => t.enabled !== false).map(t => t.term); }
-
 // Speaker-name suggestions from name cues (learning loop P2); nothing changes until the user applies one.
 function hintsHtml(m, canEdit) {
   const open = (m.speakerHints ?? []).filter(h => m.segments.some(s => s.speaker === h.speaker) && m.speakers?.[h.speaker] !== h.name);
@@ -2374,7 +2375,6 @@ async function addTeamTerm(input) {
     const { terms } = await api('/api/learned/terms', json('POST', { term: input.value }));
     input.value = '';
     $('#term-msg').textContent = `已加入：${terms.join('、')}`;
-    loadTeamTerms();
   } catch (e) { $('#term-msg').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 

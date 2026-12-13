@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { loadMarkdownRuntime } from './ui-assets.js';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'meetings-'));
@@ -824,6 +825,66 @@ function silentWav() {
   header.writeUInt16LE(16, 34); header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([header, pcm]);
 }
+
+test('uploaded audio and video send only ASR-approved shared terms in the bounded phrase list', async () => {
+  const dataDir = process.env.DATA_DIR;
+  const learnedFile = path.join(dataDir, 'learned.json');
+  const knowledgeFile = path.join(dataDir, 'knowledge.json');
+  const learned = JSON.parse(fs.readFileSync(learnedFile, 'utf8'));
+  const oldKnowledge = fs.existsSync(knowledgeFile) ? fs.readFileSync(knowledgeFile) : null;
+  const bulk = Array.from({ length: 201 }, (_, i) => `Fixture-${i}`);
+  const source = `meeting:${created.id}`;
+  const row = (term, enabled = true) => ({ term, enabled, source });
+  const wav = silentWav();
+  const video = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'wav', '-i', 'pipe:0', '-f', 'lavfi',
+    '-i', 'color=size=16x16:rate=1', '-shortest', '-c:v', 'mpeg4', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'], { input: wav });
+  const originalFetch = globalThis.fetch, originalKey = process.env.OPENROUTER_API_KEY;
+  const requests = [];
+  try {
+    fs.writeFileSync(learnedFile, JSON.stringify({ ...learned, terms: [row('Learned only'), row('Shared'),
+      row('Approved shared'), row('LLM only'), row('Blocked alias'), row('Disabled', false)] }));
+    fs.writeFileSync(knowledgeFile, JSON.stringify({ glossary: [
+      ...['shared', 'Approved only', 'Approved shared', ...bulk].map(term => ({ term, scope: 'external-provider-approved', destinations: ['asr'] })),
+      { term: 'LLM only', scope: 'external-provider-approved', destinations: ['llm'] },
+      { term: 'Local only', aliases: ['Blocked alias'] },
+    ] }));
+    process.env.OPENROUTER_API_KEY = 'synthetic-asr-key';
+    globalThis.fetch = async (url, options) => {
+      if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
+      assert.equal(String(url), 'https://openrouter.ai/api/v1/audio/transcriptions');
+      requests.push(JSON.parse(options.body));
+      return Response.json({}, { status: 400 }); // Stop after capturing the first provider request.
+    };
+    const adminTerms = await (await admin(`${api}/learned`)).json();
+    assert.deepEqual(adminTerms.transcription, { candidates: 204, limit: 200 });
+    for (const [filename, type, body] of [['fixture.wav', 'audio/wav', wav], ['fixture.mp4', 'video/mp4', video]]) {
+      const draft = await (await admin(base, json('POST', { title: filename, lang: 'en', glossary: 'Meeting only, SHARED',
+        participants: ['Fixture participant', 'Blocked alias'] }))).json();
+      const upload = await admin(`${base}/${draft.id}/sections?filename=${filename}`, { method: 'POST', headers: { 'Content-Type': type }, body });
+      assert.equal(upload.status, 200);
+      assert.equal((await admin(`${base}/${draft.id}/summarize`, json('POST', {}))).status, 202);
+      const meeting = await waitMeeting(draft.id, m => m.status === 'error');
+      assert.equal(meeting.usage.at(-1).phraseCount, 200);
+      assert.equal(meeting.usage.at(-1).omittedPhraseCount, 6);
+    }
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.provider.zdr, true);
+      assert.deepEqual(request.provider.only, ['azure']);
+      const phrases = request.provider.options.azure.phraseList.phrases;
+      assert.ok(!phrases.includes('Learned only'), 'enabled learned-only terms have no ASR authorization');
+      assert.ok(!phrases.includes('LLM only'), 'approval for a different destination does not authorize ASR');
+      assert.deepEqual(phrases,
+        ['Meeting only', 'SHARED', 'Fixture participant', 'Approved only', 'Approved shared', ...bulk.slice(0, 195)]);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.env.OPENROUTER_API_KEY = originalKey;
+    fs.writeFileSync(learnedFile, JSON.stringify(learned));
+    if (oldKnowledge) fs.writeFileSync(knowledgeFile, oldKnowledge);
+    else fs.rmSync(knowledgeFile, { force: true });
+  }
+});
 
 test('notes-first JSON creates a validated draft with no media or automatic processing', async () => {
   const malformed = await admin(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' });
