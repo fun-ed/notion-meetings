@@ -12,12 +12,12 @@
     "build": "bash scripts/build.sh"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.7.0",
-    "dompurify": "3.4.17",
-    "marked": "18.2.0",
+    "@anthropic-ai/sdk": "^1.20.0",
+    "dompurify": "3.5.1",
+    "marked": "18.4.1",
     "opencc-js": "^1.4.2"
   },
   "devDependencies": {
-    "jsdom": "31.0.0"
+    "jsdom": "31.2.0"
   }
 }
