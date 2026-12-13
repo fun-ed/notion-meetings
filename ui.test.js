@@ -240,7 +240,7 @@ test('failed note saves retain the pending draft and still allow navigation', as
   const warnings = [], pendingNotes = new Map([['meeting', '# unsaved']]);
   const context = vm.createContext({
     pendingNotes, saveNotes: async () => { throw Error('offline'); }, alert: text => warnings.push(text),
-    rec: null, me: {}, draftId: null, uploading: false, location: { hash: '#actions' }, $: () => ({}),
+    rec: null, me: {}, authInfo: {}, draftId: null, uploading: false, location: { hash: '#actions' }, $: () => ({}),
     document: { querySelectorAll: () => [] }, showActions: () => { opened++; },
   });
   vm.runInContext(script.slice(script.indexOf('async function route()'), script.indexOf("window.addEventListener('hashchange'")), context);
@@ -252,7 +252,7 @@ test('failed note saves retain the pending draft and still allow navigation', as
 
 test('leaving an untouched new meeting asks the server to discard it, once', async () => {
   const calls = [], context = vm.createContext({
-    pendingNotes: new Map(), saveNotes: async () => {}, rec: null, me: {}, draftId: 'draft', uploading: false, location: { hash: '#actions' }, $: () => ({}),
+    pendingNotes: new Map(), saveNotes: async () => {}, rec: null, me: {}, authInfo: {}, draftId: 'draft', uploading: false, location: { hash: '#actions' }, $: () => ({}),
     document: { querySelectorAll: () => [] }, showActions: () => {}, refreshList: () => {},
     api: async (url, opts) => { calls.push([url, opts.method]); return { ok: true, purged: true }; },
   });
@@ -316,6 +316,54 @@ test('copy uses rendered plain text, scopes transcript sections and reports clip
   await context.copyContent('notes');
   assert.equal(status.textContent, '尚無可複製的內容');
   assert.equal(writes.length, 3);
+});
+
+test('saved diagrams embed PNG Markdown, reopen in the zoom dialog and copy in their own scope', async () => {
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xW0cAAAAASUVORK5CYII=';
+  const src = `data:image/png;base64,${data}`, writes = [];
+  const m = meetingFixture({
+    summary: '# Shared summary', summaryDiagram: data, perm: 'view',
+    sections: [{ id: 'legacy', title: 'Fixture section', transcribed: true }],
+  });
+  const turn = { id: 'turn-1', question: 'Synthetic question', answer: 'Private answer', diagram: { data } };
+  const { dom, context, run, set } = fullUiContext();
+  const { document, navigator } = dom.window;
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => writes.push(text) } });
+  const dialog = document.querySelector('#diagram-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  set({ me: { id: 'viewer', role: 'readonly' }, current: m, tab: 'summary' });
+  run('render(current)');
+  let thumbnail = document.querySelector('.summary .diagram-thumbnail');
+  assert.equal(thumbnail.querySelector('img').src, src);
+  assert.equal(thumbnail.getAttribute('aria-label'), '放大會議摘要圖');
+  await context.copyDiagramMarkdown(thumbnail.nextElementSibling);
+  assert.equal(writes.at(-1), `![會議摘要圖](${src})\n\n${m.summary}`);
+  assert.equal(document.querySelector('.review-answer .diagram-thumbnail'), null);
+
+  run("tab = 'review'; reviewState(current.id).loaded = true");
+  context.reviewState(m.id).messages = [turn];
+  run('render(current)');
+  thumbnail = document.querySelector('.review-answer .diagram-thumbnail');
+  assert.equal(thumbnail.querySelector('img').src, src);
+  await context.copyDiagramMarkdown(thumbnail.nextElementSibling);
+  assert.equal(writes.at(-1), `![會議檢討圖](${src})\n\n${turn.answer}`);
+  context.openSavedDiagram(thumbnail);
+  assert.equal(dialog.open, true);
+  assert.equal(document.querySelector('#diagram-preview').src, src);
+  const zoom = document.querySelector('#diagram-zoom'), viewport = document.querySelector('#diagram-viewport');
+  context.setDiagramZoom(true);
+  assert.equal(zoom.getAttribute('aria-pressed'), 'true');
+  assert.ok(viewport.classList.contains('zoomed'));
+  const download = document.querySelector('#diagram-download');
+  assert.equal(download.hidden, false);
+  assert.equal(download.href, src);
+  assert.equal(download.download, '會議檢討圖.png');
+  context.resetMeetingDiagram(dialog);
+  assert.equal(zoom.getAttribute('aria-pressed'), 'false');
+  assert.equal(viewport.hidden, true);
+  assert.equal(download.hasAttribute('href'), false);
+  assert.equal(context.savedDiagram('data:image/svg+xml;base64,PHN2Zy8+'), '');
+  dom.window.close();
 });
 
 test('processing actions distinguish pending audio, fresh summaries and stale summaries', () => {

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const CHANNELS = ['asr', 'audioVerification', 'llm', 'magpie', 'notion'];
+const CHANNELS = ['asr', 'audioVerification', 'llm', 'magpie', 'notion', 'cognee'];
 const approved = 'external-provider-approved';
 
 function originOf(value) {

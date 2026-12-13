@@ -8,6 +8,7 @@ import { loadMarkdownRuntime } from './ui-assets.js';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'meetings-'));
 process.env.OPENROUTER_API_KEY = ''; // never call the real API from tests
+process.env.VIDEO_REQUIREMENTS = '1';
 const ai = await import('./ai.js');
 const { parseTranscription, transcriptText, extOf, toTaiwan, parseTerms, applyNumbered, keepTermEdits, aliasLines, parseActions, cleanMeta, parseQuery, searchMeetings, parseDirectory, resolver, usageOf, aggregateUsage, migrateLayout, reassignSpeakers, openaiUsage, isTransient, keyScope, viaEnv, apiKeyFor, llmKeyMissing, knowledgeText, RETRY, mergeTerms, flagForeignScript, cleanHints, cer, speakerAccuracy, bestAssignment, termHits, localDay, nowIso, searchMeetings: search2, isEmptyDraft, purgeExpired, TRASH_DAYS, server } = await import('./server.js');
 
@@ -459,8 +460,10 @@ test('accounts, roles, meeting access, comments, share links, password reset, pr
 
 test('OpenAI-compatible models: usage mapping, transient errors, per-use model, model selection', () => {
   const m = { label: 'Sol', model: 'codex/gpt-6.1-sol' };
-  assert.deepEqual(openaiUsage({ model: 'gpt-6.1-sol', usage: { prompt_tokens: 4253, completion_tokens: 23, prompt_tokens_details: { cached_tokens: 4096 } } }, m, 'low', 'test', 5),
-    { ...openaiUsage(null, m, 'low', 'test', 5), model: 'gpt-6.1-sol', inputTokens: 157, outputTokens: 23, cacheReadTokens: 4096, at: openaiUsage(null, m, 'low', 'test', 5).at });
+  const usage = openaiUsage({ model: 'gpt-6.1-sol', usage: { prompt_tokens: 4253, completion_tokens: 23, prompt_tokens_details: { cached_tokens: 4096 } } }, m, 'low', 'test', 5);
+  assert.match(usage.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+08:00$/);
+  assert.deepEqual(usage,
+    { ...openaiUsage(null, m, 'low', 'test', 5), model: 'gpt-6.1-sol', inputTokens: 157, outputTokens: 23, cacheReadTokens: 4096, at: usage.at });
   assert.ok(isTransient({ upstream: 503 }) && isTransient(new Error("stream from Anthropic was cut short")) && !isTransient({ upstream: 400 }) && !isTransient(new Error('拒絕')));
   assert.deepEqual([keyScope({ provider: 'openai', baseURL: 'https://llm.corp/v1' }), keyScope({ provider: 'openai', baseURL: '' }), keyScope({ provider: 'anthropic' })],
     ['https://llm.corp/v1', 'env:OPENAI_BASE_URL', 'env:ANTHROPIC_BASE_URL']);
@@ -1099,7 +1102,8 @@ test('private review prompts and per-user meeting threads stay isolated and grou
   fixture.speakers = { 0: 'Speaker A' };
   saveLocalMeeting(meeting.id, fixture);
   fs.writeFileSync(path.join(process.env.DATA_DIR, 'knowledge.json'), JSON.stringify({
-    glossary: [{ term: 'SyntheticBackground', meaning: 'Synthetic meaning', scope: 'external-provider-approved', destinations: ['llm'] }],
+    glossary: [{ term: 'SyntheticBackground', meaning: 'Synthetic meaning', scope: 'external-provider-approved', destinations: ['llm'] },
+      { term: 'SyntheticDestinationRestricted', scope: 'external-provider-approved', destinations: ['magpie'] }],
     notes: [{ text: 'Synthetic background only.', scope: 'external-provider-approved', destinations: ['llm'] }],
   }));
 
@@ -1116,7 +1120,7 @@ test('private review prompts and per-user meeting threads stay isolated and grou
   process.env.OPENAI_API_KEY = 'synthetic-review-key';
 
   const endpoint = 'http://review-test/v1/chat/completions', requests = [];
-  let responseMode = 'success', onModelStart = null, releaseModel = null, answers = 0;
+  let responseMode = 'success', onModelStart = null, releaseModel = null, answers = 0, structuredResponse;
   const holdModel = () => {
     let started;
     const wait = new Promise(resolve => { started = resolve; });
@@ -1132,8 +1136,9 @@ test('private review prompts and per-user meeting threads stay isolated and grou
     const mode = responseMode; responseMode = 'success';
     if (mode === 'hold') await new Promise(resolve => { releaseModel = resolve; onModelStart?.(); onModelStart = null; });
     if (mode === 'fail') return new Response(JSON.stringify({ error: { message: 'upstream echoed PRIVATE_FAILED_REVIEW_QUESTION' } }), { status: 400 });
-    answers++;
-    return new Response(JSON.stringify({ model: 'fake-review-model', choices: [{ message: { content: `PRIVATE_REVIEW_ANSWER_${answers}` }, finish_reason: 'stop' }],
+    const reply = structuredResponse ?? `PRIVATE_REVIEW_ANSWER_${++answers}`;
+    structuredResponse = undefined;
+    return new Response(JSON.stringify({ model: 'fake-review-model', choices: [{ message: { content: reply }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 42, completion_tokens: 7 } }), { headers: { 'Content-Type': 'application/json' } });
   };
   const customRoute = `${api}/review-prompts`;
@@ -1328,6 +1333,119 @@ test('private review prompts and per-user meeting threads stay isolated and grou
     assert.deepEqual((await (await member(customRoute)).json()).custom, custom, 'clearing a thread retains the caller’s custom prompts');
     assert.equal(fs.statSync(reviewFile).mode & 0o777, 0o600, 'reviews.json uses the existing private jsonStore mode');
 
+    await t.test('private video requirements need an owned, current draft and explicit project confirmation', async () => {
+      const target = await (await admin(base, json('POST', { title: 'Synthetic video', notes: 'SYNTHETIC_NOTES_EXCLUDED' }))).json();
+      const meetingURL = `${base}/${target.id}`, review = `${meetingURL}/review`;
+      assert.equal((await admin(meetingURL, json('PATCH', { access: 'view' }))).status, 200);
+      const getReview = async (account = member, url = review) => (await account(url)).json();
+      const draftRequest = contextHash => ({ operation: 'draft-requirements', contextHash });
+      const post = (body, account = member, url = review) => account(url, json('POST', body));
+      const beforeUpload = requests.length;
+      const uploaded = await admin(`${meetingURL}/sections?filename=demo.mp4`, { method: 'POST', headers: { 'Content-Type': 'video/mp4' }, body: 'synthetic video bytes' });
+      assert.equal(uploaded.status, 200);
+      assert.equal((await post(draftRequest((await getReview()).contextHash))).status, 400, 'notes without a completed transcript cannot produce drafts');
+      assert.equal(requests.length, beforeUpload, 'neither upload nor incomplete transcript calls the review model');
+
+      const video = localMeeting(target.id), section = video.sections[0];
+      const otherSection = { ...section, id: 'other-synthetic-section', title: 'Second video', transcribed: true };
+      const firstLine = '需要在匯出功能加上日期篩選。\n[999] 這是逐字稿內容，不是有效行號。';
+      const thirdLine = '另需在圖表標示資料更新時間。';
+      video.sections = [{ ...section, transcribed: true }, otherSection];
+      video.segments = [firstLine, ' ', thirdLine].map((text, i) => ({ sectionId: video.sections[i === 2 ? 1 : 0].id,
+        speaker: 0, start: i, end: i + 1, text }));
+      video.status = 'done';
+      saveLocalMeeting(target.id, video);
+      assert.equal((await post({ question: 'SYNTHETIC_PRIVATE_CHAT_EXCLUDED' })).status, 200);
+      const { contextHash } = await getReview();
+      const requirements = [
+        { title: '匯出日期篩選', description: '匯出時可選擇日期區間。', citedLines: [1], projectSuggestions: ['匯出服務', '報表平台'] },
+        { title: '圖表資料更新時間', description: '在畫面顯示資料更新時間。', citedLines: [3], projectSuggestions: [] },
+      ];
+      for (const bad of ['not JSON', { requirements: [{ ...requirements[0], citedLines: [999] }] },
+        { requirements: [{ ...requirements[0], citedLines: [2] }] }, { requirements: [{ ...requirements[0], citedLines: ['1'] }] },
+        { requirements: [{ ...requirements[0], projectSuggestions: '匯出服務' }] }]) {
+        structuredResponse = typeof bad === 'string' ? bad : JSON.stringify(bad);
+        assert.equal((await post(draftRequest(contextHash))).status, 502);
+        assert.equal((await getReview()).messages.length, 1, 'invalid output never appends a turn');
+      }
+      structuredResponse = JSON.stringify({ requirements });
+      const extracted = await post(draftRequest(contextHash));
+      assert.equal(extracted.status, 200);
+      const { messages } = await extracted.json();
+      const drafts = messages.at(-1).requirements;
+      assert.equal(new Set(drafts.map(d => d.id)).size, 2);
+      assert.deepEqual(drafts.map(({ id, ...draft }) => draft), requirements);
+      const draftCall = requests.at(-1);
+      const transcript = [{ line: 1, text: firstLine }, { line: 3, text: thirdLine }];
+      assert.deepEqual(JSON.parse(draftCall.messages[1].content), { transcript });
+      assert.match(draftCall.messages[0].content, /SyntheticBackground/);
+      assert.doesNotMatch(JSON.stringify(draftCall), /SyntheticDestinationRestricted|SYNTHETIC_PRIVATE_CHAT_EXCLUDED|SYNTHETIC_NOTES_EXCLUDED/);
+
+      const confirm = { operation: 'confirm-requirement-plan', contextHash, requirementId: drafts[0].id, project: '  報表匯出  ' };
+      const beforeDenied = requests.length;
+      assert.equal((await post({ ...confirm, project: undefined })).status, 400);
+      assert.equal((await post({ ...confirm, project: '   ' })).status, 400);
+      assert.equal((await post({ ...confirm, requirements: [requirements[1]] })).status, 400, 'caller cannot replace the stored draft');
+      assert.equal((await post({ ...confirm, requirementId: '12345678-aaaa-bbbb-cccc-123456789abc' })).status, 404);
+      assert.equal((await post(confirm, admin)).status, 404, 'even the meeting owner cannot use someone else’s requirement');
+      assert.equal((await post({ ...confirm, contextHash: (await getReview(member, route)).contextHash }, member, route)).status, 404,
+        'the same user cannot use a draft from a different meeting');
+      assert.deepEqual((await getReview(admin)).messages, []);
+      assert.equal(requests.length, beforeDenied);
+
+      const plan = { steps: ['加入日期範圍欄位，並依指定區間篩選匯出資料。'], citedLines: [1],
+        acceptanceCriteria: [{ given: '有分屬兩天的合成報表', when: '選擇其中一天並匯出', then: '匯出檔只有該日的資料' }],
+        hypotheses: ['確認報表採用的日期欄位。'] };
+      structuredResponse = JSON.stringify({ ...plan, acceptanceCriteria: [{ given: '條件', when: '匯出' }] });
+      assert.equal((await post(confirm)).status, 502, 'acceptance criteria require an observable result');
+      structuredResponse = JSON.stringify({ ...plan, citedLines: [999] });
+      assert.equal((await post(confirm)).status, 502, 'plan references must also resolve');
+      assert.equal((await getReview()).messages.length, 2, 'failed plans do not confirm or lock a project');
+      structuredResponse = JSON.stringify(plan);
+      const planned = await post(confirm);
+      assert.equal(planned.status, 200);
+      assert.deepEqual((await planned.json()).messages.at(-1).requirementPlan, {
+        requirementId: drafts[0].id, title: requirements[0].title, project: '報表匯出', ...plan,
+      });
+      assert.deepEqual(JSON.parse(requests.at(-1).messages[1].content), { transcript, project: '報表匯出',
+        requirement: { title: requirements[0].title, description: requirements[0].description, citedLines: [1] } });
+      assert.doesNotMatch(JSON.stringify(requests.at(-1)), /SyntheticDestinationRestricted|圖表資料更新時間|SYNTHETIC_PRIVATE_CHAT_EXCLUDED|SYNTHETIC_NOTES_EXCLUDED/);
+      assert.equal((await post(confirm)).status, 409, 'a successful confirmation is not sent again');
+      assert.equal((await getReview()).messages.length, 3);
+      assert.deepEqual((await getReview(readonly)).messages, []);
+      const shared = localMeeting(target.id);
+      assert.equal(shared.access, 'view');
+      assert.doesNotMatch(JSON.stringify(shared), /報表匯出|匯出日期篩選|SYNTHETIC_PRIVATE_CHAT_EXCLUDED/);
+      assert.equal(shared.usage.at(-1).kind, 'review');
+
+      const secondConfirm = { ...confirm, requirementId: drafts[1].id, project: '合成圖表' };
+      const began = holdModel();
+      structuredResponse = JSON.stringify({ ...plan, citedLines: [3] });
+      const pending = post(secondConfirm);
+      await began;
+      assert.equal((await post(secondConfirm)).status, 409, 'both stages share the pending lock');
+      assert.equal((await admin(meetingURL, json('PATCH', { access: 'private' }))).status, 200);
+      releaseModel(); releaseModel = null;
+      assert.equal((await pending).status, 404);
+      assert.equal((await admin(meetingURL, json('PATCH', { access: 'view' }))).status, 200);
+      assert.equal((await getReview()).messages.length, 3, 'revocation prevents persisting a pending plan');
+
+      const rotated = [...video.sections].reverse().map(({ id, title }) => ({ id, title }));
+      const started = holdModel();
+      structuredResponse = JSON.stringify({ ...plan, citedLines: [3] });
+      const waiting = post(secondConfirm);
+      await started;
+      assert.equal((await admin(meetingURL, json('PATCH', { sections: rotated }))).status, 200);
+      releaseModel(); releaseModel = null;
+      assert.equal((await waiting).status, 409, 'reorder during a call prevents saving the plan');
+      const afterReorder = await getReview(), beforeStale = requests.length;
+      assert.notEqual(afterReorder.contextHash, contextHash);
+      assert.equal((await post(secondConfirm)).status, 409, 'old request version is rejected');
+      assert.equal((await post({ ...secondConfirm, contextHash: afterReorder.contextHash })).status, 409, 'fresh request version cannot rebind an old draft');
+      assert.equal(requests.length, beforeStale);
+      assert.equal(afterReorder.messages.length, 3);
+    });
+
     await t.test('shared and private Base64 images use vision with their existing permissions', async () => {
       const target = await (await admin(base, json('POST', { title: '無標題會議' }))).json();
       const meetingRoute = `${base}/${target.id}`, images = `${meetingRoute}/images`, review = `${meetingRoute}/review`;
@@ -1375,7 +1493,7 @@ test('private review prompts and per-user meeting threads stay isolated and grou
   }
 });
 
-test('meeting diagrams export PNG from the summary or the caller’s own review only', async () => {
+test('meeting diagrams persist validated PNGs within the source ACL and keep the PNG response', async () => {
   const viewer = client();
   await admin(`${api}/admin/settings`, json('PUT', { registration: true }));
   const { user } = await (await viewer(`${api}/auth/register`, json('POST', { username: 'diagram-viewer', password: 'password1' }))).json();
@@ -1386,15 +1504,17 @@ test('meeting diagrams export PNG from the summary or the caller’s own review 
   const file = path.join(process.env.DATA_DIR, 'reviews.json'), stored = JSON.parse(fs.readFileSync(file, 'utf8'));
   stored.users[user.id] = { meetings: { [m.id]: [{ id: turnId, question: 'PRIVATE_PROMPT\n\n【使用者問題】\nDIAGRAM_QUESTION', answer: 'PRIVATE_DIAGRAM_ANSWER' }] } };
   fs.writeFileSync(file, JSON.stringify(stored));
-  const route = `${base}/${m.id}/diagram`, prevBase = process.env.OPENAI_BASE_URL, originalFetch = globalThis.fetch;
+  const meetingUrl = `${base}/${m.id}`, route = `${meetingUrl}/diagram`, reviewUrl = `${meetingUrl}/review`;
+  const prevBase = process.env.OPENAI_BASE_URL, originalFetch = globalThis.fetch;
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xW0cAAAAASUVORK5CYII=';
   const calls = [];
-  let validImage = true;
+  let image = data, duringGeneration;
   globalThis.fetch = async (url, opts) => {
     if (String(url).startsWith(`http://127.0.0.1:${server.address().port}/`)) return originalFetch(url, opts);
     assert.equal(url, 'http://127.0.0.1:3425/v1/images/generations');
     calls.push(JSON.parse(opts.body));
-    return Response.json({ data: [{ b64_json: validImage ? data : 'UERG' }] });
+    await duringGeneration?.();
+    return { ok: true, json: async () => ({ data: [{ b64_json: image }] }) };
   };
   try {
     process.env.OPENAI_BASE_URL = 'https://litellm.example/v1';
@@ -1403,19 +1523,96 @@ test('meeting diagrams export PNG from the summary or the caller’s own review 
     assert.equal((await admin(route, json('POST', { turnId }))).status, 404);
     assert.equal((await client()(route, json('POST', {}))).status, 401);
     assert.equal(calls.length, 0);
-    for (const [body, expected] of [[{}, /PUBLIC_DIAGRAM_SUMMARY/], [{ turnId }, /DIAGRAM_QUESTION.*PRIVATE_DIAGRAM_ANSWER/]]) {
-      const response = await viewer(route, json('POST', body));
+    const read = async (actor, url) => (await actor(url)).json();
+    const originalReview = await read(viewer, reviewUrl);
+    for (const [actor, body, expected, saved] of [
+      [viewer, {}, /PUBLIC_DIAGRAM_SUMMARY/, '0'],
+      [viewer, { turnId }, /DIAGRAM_QUESTION.*PRIVATE_DIAGRAM_ANSWER/, '1'],
+      [admin, {}, /PUBLIC_DIAGRAM_SUMMARY/, '1'],
+    ]) {
+      const response = await actor(route, json('POST', body));
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('content-type'), 'image/png');
       assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('x-diagram-saved'), saved);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      if (saved === '1' && !body.turnId) {
+        const published = await read(viewer, meetingUrl);
+        assert.equal(published.summaryDiagram, data, 'available before the PNG download is consumed');
+        assert.equal(published.summary, 'PUBLIC_DIAGRAM_SUMMARY');
+        assert.equal(localMeeting(m.id).summaryDiagram.data, data);
+      }
       assert.equal(Buffer.from(await response.arrayBuffer()).toString('base64'), data);
       assert.equal(calls.at(-1).model, 'codex/gpt-image-2.6-flare');
       assert.match(calls.at(-1).prompt, expected);
-      assert.doesNotMatch(calls.at(-1).prompt, /INTERNAL_NOTES|PRIVATE_PROMPT/);
+      assert.doesNotMatch(calls.at(-1).prompt, /INTERNAL_NOTES|PRIVATE_PROMPT|iVBORw0KGgo/);
+      if (saved === '0') assert.equal(localMeeting(m.id).summaryDiagram, undefined);
     }
     assert.doesNotMatch(calls[0].prompt, /PRIVATE_DIAGRAM_ANSWER/);
-    validImage = false;
-    assert.equal((await viewer(route, json('POST', {}))).status, 502);
+    const reopened = await read(viewer, reviewUrl);
+    const { diagram, ...originalTurn } = reopened.messages[0];
+    assert.equal(diagram.data, data);
+    assert.deepEqual(originalTurn, originalReview.messages[0]);
+    assert.equal(reopened.contextHash, originalReview.contextHash);
+    assert.deepEqual((await read(admin, reviewUrl)).messages, []);
+    assert.equal((await read(admin, meetingUrl)).messages, undefined);
+    assert.equal((await read(viewer, base)).find(meeting => meeting.id === m.id).summaryDiagram, undefined);
+
+    for (const invalid of ['UERG', `${data}!`, 'A'.repeat(24_000_001)]) {
+      image = invalid;
+      assert.equal((await admin(route, json('POST', {}))).status, 502);
+      assert.equal((await read(viewer, meetingUrl)).summaryDiagram, data);
+    }
+    const otherTurnId = '22345678-aaaa-bbbb-cccc-123456789abc';
+    const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const turns = disk.users[user.id].meetings[m.id];
+    turns[0].diagram.data = 'A'.repeat(24_000_000);
+    turns.push({ id: otherTurnId, question: 'Second question', answer: 'Second answer' });
+    fs.writeFileSync(file, JSON.stringify(disk));
+    image = data;
+    const second = await viewer(route, json('POST', { turnId: otherTurnId }));
+    assert.equal(second.status, 200);
+    assert.equal(second.headers.get('x-diagram-saved'), '1');
+    await second.arrayBuffer();
+    const capped = (await read(viewer, reviewUrl)).messages;
+    assert.deepEqual(capped[0], originalTurn, 'over-budget diagrams are evicted without removing the original turn');
+    assert.equal(capped[1].diagram.data, data);
+
+    image = data.replace(/=+$/, '');
+    const regenerated = await admin(route, json('POST', {}));
+    assert.equal(regenerated.headers.get('x-diagram-saved'), '1');
+    await regenerated.arrayBuffer();
+    assert.equal(localMeeting(m.id).summaryDiagram.data, data, 'replacement stores canonical Base64');
+
+    const replacement = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4kKAAAAOEAWF1ULeKAAAAAElFTkSuQmCC';
+    image = replacement;
+    const patch = async body => assert.equal((await admin(meetingUrl, json('PATCH', body))).status, 200);
+    await patch({ access: 'edit' });
+    duringGeneration = () => patch({ access: 'view' });
+    const downgraded = await viewer(route, json('POST', {}));
+    assert.equal(downgraded.status, 200);
+    assert.equal(downgraded.headers.get('x-diagram-saved'), '0');
+    assert.equal(Buffer.from(await downgraded.arrayBuffer()).toString('base64'), replacement);
+    assert.equal((await read(viewer, meetingUrl)).summaryDiagram, data);
+    duringGeneration = undefined;
+    const edited = await viewer(route, json('POST', {}));
+    assert.equal(edited.headers.get('x-diagram-saved'), '0');
+    await edited.arrayBuffer();
+    assert.equal((await read(viewer, meetingUrl)).summaryDiagram, data, 'view-only generation cannot replace a saved diagram');
+    await patch({ access: 'edit' });
+    const replaced = await viewer(route, json('POST', {}));
+    assert.equal(replaced.headers.get('x-diagram-saved'), '1');
+    await replaced.arrayBuffer();
+    assert.equal((await read(viewer, meetingUrl)).summaryDiagram, replacement);
+    duringGeneration = () => patch({ title: 'Updated diagram source' });
+    assert.equal((await admin(route, json('POST', {}))).status, 409);
+    assert.equal((await read(viewer, meetingUrl)).summaryDiagram, undefined);
+    duringGeneration = async () => assert.equal((await viewer(reviewUrl, { method: 'DELETE' })).status, 200);
+    assert.equal((await viewer(route, json('POST', { turnId }))).status, 404);
+    assert.deepEqual((await read(viewer, reviewUrl)).messages, []);
+    duringGeneration = () => patch({ access: 'private' });
+    assert.equal((await viewer(route, json('POST', {}))).status, 404);
+    assert.equal((await viewer(meetingUrl)).status, 404);
   } finally {
     globalThis.fetch = originalFetch;
     if (prevBase === undefined) delete process.env.OPENAI_BASE_URL;

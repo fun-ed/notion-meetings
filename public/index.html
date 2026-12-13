@@ -200,6 +200,9 @@
   .review-question .markdown { padding:8px 0 16px; }
   .review-answer { line-height:1.85; }
   .review-answer > :first-child { margin-top:0; }
+  .review-requirement + .review-requirement { border-top:1px solid var(--line); margin-top:24px; padding-top:16px; }
+  .review-requirement, .review-plan { overflow-wrap:anywhere; }
+  .review-project { gap:12px; margin-bottom:0; }
   .review .markdown p, .review .markdown ul, .review .markdown ol { margin:14px 0; }
   .review .markdown li + li { margin-top:8px; }
   .review-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
@@ -281,15 +284,35 @@
   #image-dialog input, #image-dialog textarea { width:100%; min-width:0; }
   #image-dialog textarea { padding:8px; border:1px solid var(--line); resize:vertical; }
   #image-dialog :is(input, textarea):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  #diagram-dialog { width:min(900px, calc(100% - 32px)); max-height:calc(100% - 32px); padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--fg); }
-  #diagram-dialog img { display:block; width:100%; max-height:65vh; object-fit:contain; margin:16px 0; }
-  #diagram-dialog img[hidden], #diagram-download[hidden] { display:none; }
+  :is(#diagram-dialog, #adoption-dialog) { width:min(900px, calc(100% - 32px)); max-height:calc(100% - 32px); padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--fg); }
+  #adoption-dialog .row { flex-wrap:wrap; justify-content:flex-end; }
+  .diagram-thumbnail { display:block; max-width:100%; margin:16px 0 8px; padding:0; cursor:zoom-in; }
+  .diagram-thumbnail img { display:block; max-height:420px; object-fit:contain; }
+  #diagram-viewport { max-height:65vh; overflow:auto; margin:16px 0; }
+  #diagram-viewport:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #diagram-preview { display:block; width:100%; max-height:65vh; object-fit:contain; }
+  #diagram-viewport.zoomed img { width:200%; max-height:none; }
   #diagram-dialog .row { flex-wrap:wrap; justify-content:flex-end; }
   .markdown li.markdown-task { list-style:none; }
   .markdown input[type=checkbox] { margin-right:6px; }
   .notes-tools button:focus-visible, .section-row button:focus-visible, .section-row input:focus-visible, .notes:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .copy-source { position:fixed; left:-10000px; top:0; width:800px; pointer-events:none; }
   .copy-source .todo { display:block; }
+  .factory { max-width:960px; overflow-wrap:anywhere; }
+  .factory-grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+  .factory label:not(.factory-check) { display:grid; gap:4px; min-width:0; }
+  .factory :is(input:not([type=checkbox]), textarea) { min-width:0; width:100%; border:1px solid var(--line); border-radius:8px; padding:5px 8px; }
+  .factory :is(input, textarea):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .factory form, .factory details, .factory .row { margin-block:12px; }
+  .factory .row { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+  .factory select { min-width:0; }
+  .factory .tabs { margin-block:16px; }
+  .factory section { border-top:1px solid var(--line); margin-top:24px; padding-top:8px; }
+  .factory dl { display:grid; grid-template-columns:minmax(5em, max-content) minmax(0, 1fr); gap:4px 12px; margin-block:8px; }
+  .factory dt { color:var(--muted); }
+  .factory dd { margin:0; }
+  .factory summary { cursor:pointer; }
+  .factory blockquote { white-space:pre-wrap; margin:12px 0; padding-inline-start:12px; border-inline-start:3px solid var(--line); }
   [hidden] { display:none !important; }
   @media (prefers-reduced-motion:reduce) { *, ::before, ::after { animation:none !important; transition:none !important; } }
   @media (pointer:coarse) { button, select { min-height:40px; } aside a { padding:9px 12px; } .side-more { opacity:1; min-height:0; } }
@@ -331,6 +354,7 @@
   <a href="#actions" data-r="actions">✅ 待辦事項</a>
   <a href="#people" data-r="people">👥 成員與團隊</a>
   <a href="#trash" data-r="trash">🗑️ 垃圾桶</a>
+  <a href="#factory" data-r="factory" id="nav-factory" hidden>交付合成試作</a>
   <div class="side-h">最近的會議</div>
   <nav id="list"></nav>
   <div class="side-h">帳號</div>
@@ -353,10 +377,22 @@
 <dialog id="diagram-dialog" aria-labelledby="diagram-title" onclose="if (!this.open) resetMeetingDiagram(this)">
   <strong id="diagram-title">會議圖</strong>
   <p id="diagram-status" role="status" class="muted"></p>
-  <img id="diagram-preview" alt="AI 依會議內容產生的會議圖" hidden>
+  <div id="diagram-viewport" role="region" aria-label="會議圖預覽" tabindex="0" hidden>
+    <img id="diagram-preview" alt="AI 依會議內容產生的會議圖">
+  </div>
   <form method="dialog" class="row">
     <button autofocus>關閉</button>
+    <button type="button" id="diagram-zoom" aria-pressed="false" aria-controls="diagram-viewport" onclick="setDiagramZoom(this.getAttribute('aria-pressed') === 'false')" hidden>放大圖片</button>
     <a id="diagram-download" download hidden>下載 PNG</a>
+  </form>
+</dialog>
+<dialog id="adoption-dialog" aria-labelledby="adoption-title" onclose="if (!this.open) $('#adoption-preview').replaceChildren()" oncancel="if (this.querySelector('[type=button]').disabled) event.preventDefault()">
+  <h2 id="adoption-title" class="h2">採納為工作項目</h2>
+  <div id="adoption-preview" class="review-plan"></div>
+  <p id="adoption-status" role="status"></p>
+  <form class="row" onsubmit="submitReviewAdoption(event)">
+    <button autofocus type="button" onclick="$('#adoption-dialog').close()">取消</button>
+    <button class="primary" type="submit">確認採納</button>
   </form>
 </dialog>
 
@@ -415,6 +451,7 @@ function resetReviewData(accountId = null) {
   reviewPromptsCache = reviewPromptsUserId = reviewPromptRequest = null;
   reviewAccountId = accountId;
   if ($('#image-dialog').open) $('#image-dialog').close();
+  if ($('#adoption-dialog').open) $('#adoption-dialog').close();
   const diagram = $('#diagram-dialog');
   if (diagram.open) diagram.close();
   resetMeetingDiagram(diagram);
@@ -428,7 +465,9 @@ const PERMS = { view: '檢視', comment: '留言', edit: '編輯', owner: '擁�
 
 async function api(path, opts = {}, response = 'json') {
   const res = await fetch(path, opts);
-  if (res.ok && response === 'png' && res.headers.get('Content-Type') === 'image/png') return res.blob();
+  if (res.ok && response === 'png' && res.headers.get('Content-Type') === 'image/png') {
+    return { blob: await res.blob(), saved: res.headers.get('X-Diagram-Saved') === '1' };
+  }
   const body = await res.json();
   // Expired or missing session: back to the login screen (the auth endpoints report their own errors).
   if (res.status === 401 && !path.startsWith('/api/auth/')) { me = null; resetReviewData(); showLogin('login'); }
@@ -454,6 +493,7 @@ function renderWho() {
       : `<a href="${esc(app.repo)}/releases" target="_blank" rel="noopener">版本紀錄 →</a>`}` : '';
   checkLatest();
   $('#nav-new').hidden = me.role === 'readonly';
+  $('#nav-factory').hidden = !authInfo.factoryTrial || me.mustChangePassword;
 }
 
 function showLogin(mode = authInfo.needsSetup ? 'register' : 'login') {
@@ -484,7 +524,7 @@ let latest = null, latestChecked = false;
 const newerThan = (v, cur) => { const a = v.split('.').map(Number), b = cur.split('.').map(Number), i = a.findIndex((x, k) => x !== (b[k] ?? 0)); return i >= 0 && a[i] > (b[i] ?? 0); };
 async function checkLatest() {
   // An older server (UI reloaded before the server restarted) sends no app info: skip instead of breaking login.
-  if (latestChecked || !authInfo.app?.repo?.startsWith('https://github.com/')) return;
+  if (authInfo.factoryTrial || latestChecked || !authInfo.app?.repo?.startsWith('https://github.com/')) return;
   latestChecked = true;
   try {
     const r = await (await fetch(`https://api.github.com/repos/${authInfo.app.repo.slice(19)}/releases/latest`)).json();
@@ -558,6 +598,7 @@ async function showAdmin() {
   const a = await api('/api/admin');
   const when = iso => iso ? dt(iso) : '—';
   page(`<div class="icon">🛡️</div><h1>管理後台</h1>
+    ${authInfo.factoryTrial ? '<p><a href="#factory-settings">模型與 Agent：試作入口預設</a></p>' : ''}
     <h2 class="h2">註冊</h2>
     <label><input type="checkbox" ${a.settings.registration ? 'checked' : ''} onchange="adminSet({ registration: this.checked })"> 開放新使用者註冊</label>
     <h2 class="h2">使用者</h2>
@@ -1183,38 +1224,102 @@ async function changeMeetingImage(button, method) {
 }
 
 let diagramRequest;
+const diagramTitle = turnId => turnId ? '會議檢討圖' : '會議摘要圖';
+const diagramMarkdown = (data, turnId) => typeof data === 'string' && data && !/[^A-Za-z0-9+/=]/.test(data)
+  ? `![${diagramTitle(turnId)}](data:image/png;base64,${data})` : '';
+
+function savedDiagram(data, turnId) {
+  const source = diagramMarkdown(data, turnId);
+  if (!source) return '';
+  const box = document.createElement('div');
+  box.innerHTML = markdown(source);
+  const image = box.querySelector('img[src]');
+  if (!image) return '';
+  return `<button type="button" class="diagram-thumbnail" aria-label="放大${diagramTitle(turnId)}" onclick="openSavedDiagram(this)">${image.outerHTML}</button>
+    <button type="button" data-turn="${esc(turnId)}" onclick="copyDiagramMarkdown(this)">複製含圖 Markdown</button>
+    <span class="muted" role="status"></span>`;
+}
+
+function setDiagramZoom(enabled) {
+  const viewport = $('#diagram-viewport');
+  $('#diagram-zoom').setAttribute('aria-pressed', String(enabled));
+  viewport.classList.toggle('zoomed', enabled);
+  if (!enabled) viewport.scrollTop = viewport.scrollLeft = 0;
+}
 
 function resetMeetingDiagram(dialog) {
   diagramRequest = null;
-  const preview = $('#diagram-preview'), download = $('#diagram-download');
-  if (download.hasAttribute('href')) URL.revokeObjectURL(download.href);
-  for (const [element, attribute] of [[preview, 'src'], [download, 'href']]) {
-    element.hidden = true;
-    element.removeAttribute(attribute);
-  }
+  const download = $('#diagram-download');
+  if (download.protocol === 'blob:') URL.revokeObjectURL(download.href);
+  $('#diagram-preview').removeAttribute('src');
+  download.removeAttribute('href');
+  $('#diagram-viewport').hidden = $('#diagram-zoom').hidden = download.hidden = true;
+  setDiagramZoom(false);
   delete dialog.dataset.meeting;
 }
 
-async function createMeetingDiagram(button) {
-  const { id } = current, userId = me.id, epoch = reviewEpoch;
-  const dialog = $('#diagram-dialog'), preview = $('#diagram-preview'), download = $('#diagram-download'), status = $('#diagram-status');
-  const turnId = button.dataset.turn;
+function showDiagramImage(src) {
+  const download = $('#diagram-download');
+  download.href = $('#diagram-preview').src = src;
+  download.download = `${$('#diagram-title').textContent}.png`;
+  $('#diagram-viewport').hidden = $('#diagram-zoom').hidden = download.hidden = false;
+}
+
+function openDiagramDialog(title, status) {
+  const dialog = $('#diagram-dialog');
   resetMeetingDiagram(dialog);
-  dialog.dataset.meeting = id;
-  const request = diagramRequest = {};
-  $('#diagram-title').textContent = turnId ? '會議檢討圖' : '會議摘要圖';
-  status.textContent = '正在使用 Magpie 產生圖片，可能需要幾分鐘…';
+  dialog.dataset.meeting = current.id;
+  $('#diagram-title').textContent = title;
+  $('#diagram-status').textContent = status;
   dialog.showModal();
-  const valid = () => diagramRequest === request && sameReviewSession(userId, epoch) && current?.id === id && dialog.open;
+  return dialog;
+}
+
+function openSavedDiagram(button) {
+  const image = button.querySelector('img');
+  openDiagramDialog(image.alt, '');
+  showDiagramImage(image.src);
+}
+
+async function createMeetingDiagram(button) {
+  const { id } = current, userId = me.id, epoch = reviewEpoch, turnId = button.dataset.turn;
+  const path = `/api/meetings/${encodeURIComponent(id)}`;
+  const dialog = openDiagramDialog(diagramTitle(turnId), '正在使用 Magpie 產生圖片，可能需要幾分鐘…');
+  const status = $('#diagram-status'), request = diagramRequest = {};
+  const active = () => sameReviewSession(userId, epoch) && current?.id === id;
+  const valid = () => active() && diagramRequest === request && dialog.open;
   try {
-    const image = await api(`/api/meetings/${encodeURIComponent(id)}/diagram`, json('POST', turnId ? { turnId } : {}), 'png');
-    if (!valid()) return;
-    download.href = preview.src = URL.createObjectURL(image);
-    download.download = turnId ? '會議檢討圖.png' : '會議摘要圖.png';
-    preview.hidden = download.hidden = false;
-    status.textContent = '圖片已產生，下載前請核對圖中文字與決議。';
+    const { blob, saved } = await api(`${path}/diagram`, json('POST', turnId ? { turnId } : {}), 'png');
+    if (valid()) {
+      showDiagramImage(URL.createObjectURL(blob));
+      status.textContent = saved ? '圖片已儲存，下載前請核對圖中文字與決議。' : '圖片已產生，可下載 PNG。儲存到摘要需要編輯權限。';
+    }
+    if (!saved || !active()) return;
+    if (turnId) {
+      await loadReview(id, true);
+    } else {
+      const latest = await api(path, { cache: 'no-store' });
+      if (active() && current.summary === latest.summary && current.summaryRunId === latest.summaryRunId && current.title === latest.title) {
+        current.summaryDiagram = latest.summaryDiagram;
+        if (tab === 'summary') render(current);
+      }
+    }
   } catch (error) {
-    if (valid()) status.textContent = error.message;
+    if (valid() && $('#diagram-download').hidden) status.textContent = error.message;
+  }
+}
+
+async function copyDiagramMarkdown(button) {
+  const { turn: turnId } = button.dataset;
+  const turn = turnId ? reviewStates.get(current.id)?.messages.find(message => message.id === turnId) : null;
+  const image = diagramMarkdown(turnId ? turn?.diagram?.data : current.summaryDiagram, turnId);
+  if (!image) return;
+  const status = button.nextElementSibling;
+  try {
+    await navigator.clipboard.writeText(`${image}\n\n${turnId ? turn.answer : current.summary}`);
+    status.textContent = '已複製含圖 Markdown';
+  } catch {
+    status.textContent = '瀏覽器未允許複製。';
   }
 }
 
@@ -1452,7 +1557,7 @@ function renderSummary(m) {
 
 const REVIEW_QUESTION_MARKER = '\n\n【使用者問題】\n';
 function reviewState(id) {
-  if (!reviewStates.has(id)) reviewStates.set(id, { messages: [], question: '', selectedPrompt: '', promptTitle: '', prompt: '',
+  if (!reviewStates.has(id)) reviewStates.set(id, { messages: [], projects: {}, question: '', selectedPrompt: '', promptTitle: '', prompt: '',
     loading: false, loaded: false, needsRefresh: false, contextGeneration: 0, asking: false, savingPrompt: false, clearing: false, error: '', contextHash: null, disclosures: {} });
   return reviewStates.get(id);
 }
@@ -1554,6 +1659,7 @@ async function loadReview(id, refresh = false) {
     if (generation !== state.contextGeneration) { state.needsRefresh = true; return; }
     state.messages = Array.isArray(result.messages) ? result.messages : [];
     state.contextHash = result.contextHash ?? null;
+    state.transcriptHash = result.transcriptHash ?? null;
     state.loaded = true;
     state.needsRefresh = false;
     initializeReviewPrompt(state, prompts);
@@ -1577,6 +1683,73 @@ function retryReview() {
   loadReview(current.id);
   render(current);
 }
+const reviewCitedLines = (lines, stale) => `<p class="muted">逐字稿依據 ${lines.map(n => stale ? `[${n}]` : cites(`[${n}]`)).join(' ')}</p>`;
+function renderReviewRequirements(message, state, stale, canSubmit) {
+  if (!message.requirements.length) return '<p>目前逐字稿沒有足夠依據可整理成需求。</p>';
+  const plans = new Map(state.messages.filter(turn => turn.requirementPlan).map(turn => [turn.requirementPlan.requirementId, turn.requirementPlan]));
+  const disabled = !canSubmit || state.asking || state.clearing ? 'disabled' : '';
+  return message.requirements.map(draft => {
+    const plan = plans.get(draft.id);
+    return `<section class="review-requirement">
+      <h3>${esc(draft.title)}</h3><p>${esc(draft.description)}</p>${reviewCitedLines(draft.citedLines, stale)}
+      ${plan ? `<p>已確認專案 ${esc(plan.project)}</p>` : stale || !authInfo.videoRequirements ? '' : `
+      <form class="review-form review-project" data-turn="${esc(message.id)}" data-requirement="${esc(draft.id)}" onsubmit="event.preventDefault(); planReviewRequirement(this)">
+        <div class="review-actions"><span class="muted">專案建議${draft.projectSuggestions.length ? '' : '：未知'}</span>
+          ${draft.projectSuggestions.map(label => `<button type="button" data-keep value="${esc(label)}" ${disabled} onclick="chooseReviewProject(this)">${esc(label)}</button>`).join('')}</div>
+        <label>確認的專案名稱<input name="project" data-keep required maxlength="120" value="${esc(state.projects[draft.id] ?? '')}"
+          ${disabled} oninput="reviewState(current.id).projects[this.form.dataset.requirement] = this.value"></label>
+        <div class="review-actions"><button type="submit" data-keep ${disabled}>確認專案並產生規劃草稿</button></div>
+      </form>`}
+    </section>`;
+  }).join('');
+}
+function renderReviewPlanDetails(plan) {
+  return `<h3>實作規劃草稿</h3><ol>${plan.steps.map(step => `<li>${esc(step)}</li>`).join('')}</ol>
+    <h3>驗收條件草稿</h3><ol>${plan.acceptanceCriteria.map(item => `<li><dl>
+      <dt>前提</dt><dd>${esc(item.given)}</dd><dt>操作</dt><dd>${esc(item.when)}</dd><dt>預期結果</dt><dd>${esc(item.then)}</dd>
+    </dl></li>`).join('')}</ol>`;
+}
+function renderReviewPlan(plan, stale) {
+  return `<section class="review-plan">
+    <p>已確認專案 ${esc(plan.project)}</p>${reviewCitedLines(plan.citedLines, stale)}
+    ${renderReviewPlanDetails(plan)}
+    ${plan.hypotheses.length ? `<h3>待驗證假設</h3><ul>${plan.hypotheses.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+  </section>`;
+}
+function renderRequirementKnowledge(state) {
+  const sources = authInfo.requirementKnowledge ?? [];
+  if (me?.role !== 'admin' || current?.ownerId !== me.id || !sources.length) return '';
+  const labels = { 'tcp-infra': 'TCP Repo 索引', 'tcp-wiki': 'TCP Wiki（Cognee）' };
+  const { source, term, pending, result } = state.knowledge ?? {};
+  return `<details data-disclosure="requirement-knowledge" ${state.disclosures['requirement-knowledge'] ? 'open' : ''} ontoggle="toggleReviewDisclosure(this)">
+    <summary>查詢 TCP 知識庫</summary>
+    <form class="review-form" onsubmit="searchRequirementKnowledge(event)">
+      <label>知識來源<select name="source" data-keep>${sources.map(id => `<option value="${esc(id)}" ${id === source ? 'selected' : ''}>${esc(labels[id])}</option>`).join('')}</select></label>
+      <label>查詢關鍵字<input name="term" data-keep required minlength="2" maxlength="64" value="${esc(term ?? '')}"></label>
+      <button type="submit" data-keep ${pending ? 'disabled' : ''}>查詢</button>
+      <p role="status" class="muted">${pending ? '查詢中…' : result ? esc(result.message ?? (result.items.length ? labels[source] : '找不到符合的資料')) : '選擇 TCP Wiki 時，輸入的關鍵字會送到 Cognee。'}</p>
+      ${result?.items.length ? `<ul>${result.items.map(item => `<li>${esc(item.text)}${item.source ? `<br><small>${esc(item.source)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+    </form>
+  </details>`;
+}
+async function searchRequirementKnowledge(event) {
+  event.preventDefault();
+  const { id } = current, userId = me.id, epoch = reviewEpoch, state = reviewState(id);
+  if (state.knowledge?.pending) return;
+  const form = new FormData(event.currentTarget), source = form.get('source'), term = form.get('term').trim();
+  if (!term) return;
+  state.knowledge = { source, term, pending: true };
+  state.disclosures['requirement-knowledge'] = true;
+  renderReviewIfCurrent(id);
+  try {
+    state.knowledge.result = await api(`/api/meetings/${encodeURIComponent(id)}/review-knowledge`, json('POST', { source, term }));
+  } catch (error) {
+    state.knowledge.result = { items: [], message: error.message };
+  } finally {
+    state.knowledge.pending = false;
+    if (sameReviewSession(userId, epoch)) renderReviewIfCurrent(id);
+  }
+}
 function reviewPanel(m) {
   const state = reviewState(m.id), canReview = rank(m.perm) >= rank('view');
   const prompts = reviewPromptsUserId === me?.id ? reviewPromptsCache : null;
@@ -1591,6 +1764,11 @@ function reviewPanel(m) {
   const options = [...(prompts?.presets ?? []).map(p => [`preset:${p.id}`, `內建：${p.title}`]),
     ...custom.map(p => [`custom:${p.id}`, `我的：${p.title}`])];
   const staleWarning = '<p class="notice">這則回答產生後，會議內容已有變更；回答中的舊引用可能不再對應目前內容。</p>';
+  const transcriptReady = !BUSY.includes(m.status) && m.sections.every(s => s.transcribed) && m.segments.some(s => s.text?.trim());
+  const canSubmitRequirement = authInfo.videoRequirements && canReview && transcriptReady && !state.loading && !state.needsRefresh && !!state.contextHash;
+  const pendingReviewLabel = state.operation === 'draft-requirements' ? '正在整理需求草稿…'
+    : state.operation === 'confirm-requirement-plan' ? '正在產生規劃與驗收條件草稿…' : '正在整理回答…';
+  const hasRequirements = state.messages.some(turn => turn.requirements || turn.requirementPlan);
   return `<section class="review" id="review-panel" data-meeting="${esc(m.id)}" aria-label="會議檢討">
     ${state.loading && state.loaded ? '<p class="muted" role="status">正在確認最新的會議內容…</p>' : ''}
     ${state.error ? `<p class="err" role="alert">${esc(state.error)}</p>` : ''}
@@ -1607,28 +1785,39 @@ function reviewPanel(m) {
         ${!state.selectedPrompt.startsWith('custom:') && custom.length >= 20 ? '<span class="muted">我的提示詞已達 20 個上限</span>' : ''}</div>
       </details>
       <p class="muted">只有目前帳號能在此 app 查看對話；對話不隨會議分享。提問會交給目前設定的 AI 模型處理。</p>
+      ${authInfo.videoRequirements ? `<div class="review-actions">
+        <button id="review-draft-requirements" type="button" data-keep onclick="draftReviewRequirements()" ${!canSubmitRequirement || state.asking || state.clearing ? 'disabled' : ''}>從逐字稿產生需求草稿</button>
+        ${transcriptReady ? '' : '<span class="muted">需要已完成的逐字稿</span>'}
+      </div>` : ''}
+      ${renderRequirementKnowledge(state)}
       <label for="review-question">你的問題<textarea id="review-question" data-keep maxlength="10000" placeholder="依會議內容提問或追問…" oninput="setReviewField('question', this.value)" ${state.asking || state.clearing ? 'disabled' : ''}>${esc(state.question)}</textarea></label>
       ${state.image ? `<div class="meeting-image markdown"><img src="${esc(state.image)}" alt="待送出的圖片">
         <button ${state.asking || state.clearing ? 'disabled' : ''} onclick="reviewState(current.id).image = null; render(current); $('#insert-image-review').focus()">移除圖片</button></div>` : ''}
       <div class="review-actions">${canReview ? insertImageButton('review', state.image ? '更換圖片' : '插入圖片', state.asking || state.clearing) : ''}
-        <button id="review-submit" class="primary" data-keep onclick="askReview()" ${!canReview || state.asking || state.loading || state.clearing ? 'disabled title="需要檢視權限"' : ''}>${state.asking ? '檢討中…' : state.image && !state.question.trim() ? '辨識圖片' : '提問'}</button>
-        <span class="muted" role="status">${state.asking ? '正在整理回答…' : ''}</span>
-        ${state.messages.length ? `<button class="ghost" data-keep onclick="clearReviewHistory()" ${!canReview || state.clearing || state.asking ? 'disabled title="需要檢視權限"' : ''}>${state.clearing ? '清除中…' : '清除我的對話'}</button>` : ''}</div>
+        <button id="review-submit" class="primary" data-keep onclick="askReview()" ${!canReview || state.asking || state.loading || state.clearing ? 'disabled title="需要檢視權限"' : ''}>${state.asking && !state.operation ? '檢討中…' : state.image && !state.question.trim() ? '辨識圖片' : '提問'}</button>
+        <span class="muted" role="status">${state.asking ? pendingReviewLabel : ''}</span>
+        ${state.messages.length ? `<button class="ghost" data-keep onclick="clearReviewHistory()" ${!canReview || state.clearing || state.asking ? 'disabled title="需要檢視權限"' : ''}>${state.clearing ? '清除中…' : hasRequirements ? '清除我的檢討紀錄' : '清除我的對話'}</button>` : ''}</div>
     </div>
     <div class="review-history" aria-label="本人可見的檢討紀錄">${state.messages.length ? state.messages.map((message, index) => {
-      const stale = state.needsRefresh || (message.contextHash != null && state.contextHash != null && message.contextHash !== state.contextHash);
-      const question = reviewVisibleQuestion(message.question ?? ''), key = `turn:${message.id ?? index}`;
-      const questionHTML = reviewAnswerMarkdown(question, false), previewBox = document.createElement('div');
+      const stale = state.needsRefresh || (message.contextHash != null && state.contextHash != null && message.contextHash !== state.contextHash)
+        || (message.transcriptHash != null && state.transcriptHash != null && message.transcriptHash !== state.transcriptHash);
+      const structured = message.requirements || message.requirementPlan;
+      const question = structured ? message.question : reviewVisibleQuestion(message.question ?? ''), key = `turn:${message.id ?? index}`;
+      const questionHTML = structured ? esc(question) : reviewAnswerMarkdown(question, false), previewBox = document.createElement('div');
       previewBox.innerHTML = questionHTML;
       const preview = previewBox.textContent.replace(/\s+/g, ' ').trim();
       const expanded = state.disclosures[key] ?? index === state.messages.length - 1;
       return `<article class="review-message"><details class="group" data-disclosure="${esc(key)}" ${expanded ? 'open' : ''} ontoggle="toggleReviewDisclosure(this)">
         <summary><span class="review-turn-title">第 ${index + 1} 回合：${esc(preview.slice(0, 90))}${preview.length > 90 ? '…' : ''}</span>
           <span class="muted">${message.createdAt ? esc(dt(message.createdAt)) : ''}</span></summary>
-        <div class="review-turn-body"><details class="group review-question" data-disclosure="${esc(key)}:question" ${state.disclosures[`${key}:question`] ? 'open' : ''} ontoggle="toggleReviewDisclosure(this)">
-          <summary>查看完整問題</summary><div class="markdown">${questionHTML}${attachedImage(message.image)}</div></details>
+        <div class="review-turn-body">${structured ? '' : `<details class="group review-question" data-disclosure="${esc(key)}:question" ${state.disclosures[`${key}:question`] ? 'open' : ''} ontoggle="toggleReviewDisclosure(this)">
+          <summary>查看完整問題</summary><div class="markdown">${questionHTML}${attachedImage(message.image)}</div></details>`}
         <p class="muted">${esc(message.model ?? '')}${message.effort ? ` · ${esc(message.effort)}` : ''}</p>
-        ${stale ? staleWarning : ''}<div class="markdown review-answer">${reviewAnswerMarkdown(message.answer ?? '', !stale)}</div>
+        ${stale ? (structured ? '<p class="notice">會議內容已變更。請重新產生需求草稿。</p>' : staleWarning) : ''}
+        <div class="markdown review-answer">${message.requirements ? renderReviewRequirements(message, state, stale, canSubmitRequirement)
+          : message.requirementPlan ? renderReviewPlan(message.requirementPlan, stale) : reviewAnswerMarkdown(message.answer ?? '', !stale)}${savedDiagram(message.diagram?.data, message.id)}</div>
+        ${message.requirementPlan && authInfo.canAdoptReviewPlan && !me.mustChangePassword ? `<button type="button" data-keep data-plan="${esc(message.id)}"
+          onclick="openReviewAdoption(this)" ${stale || !canSubmitRequirement || state.asking || state.clearing ? 'disabled' : ''}>採納為工作項目</button>` : ''}
         ${message.id && message.answer?.trim() ? `<button data-keep data-turn="${esc(message.id)}" onclick="createMeetingDiagram(this)">產生會議圖</button>` : ''}</div></details></article>`;
     }).join('') : '<p class="muted">還沒有檢討紀錄。</p>'}</div>
   </section>`;
@@ -1665,7 +1854,7 @@ async function saveReviewPrompt() {
 }
 async function askReview() {
   if (!current || !me) return;
-  const id = current.id, userId = me.id, epoch = reviewEpoch, state = reviewState(id);
+  const id = current.id, state = reviewState(id);
   if (rank(current.perm) < rank('view') || state.asking) return;
   state.question = $('#review-question')?.value ?? state.question;
   const draft = state.question, image = state.image, question = draft.trim() || (image ? '請辨識這張圖片，描述可見內容並轉錄可辨識的文字。' : '');
@@ -1674,15 +1863,101 @@ async function askReview() {
   // The API stores one question string, so include the selected prompt in each saved turn.
   const submitted = `${state.promptTitle.trim() ? `提示詞：${state.promptTitle.trim()}\n` : ''}${prompt}${REVIEW_QUESTION_MARKER}${question}`;
   if (submitted.length > 10000) { state.error = '提示詞與問題合計超過 10,000 字元，請縮短其中一項。'; renderReviewIfCurrent(id); return; }
+  await submitReview({ question: submitted, ...(image && { image }) }, () => {
+    if (state.question === draft) state.question = '';
+    if (state.image === image) state.image = null;
+  });
+}
+function draftReviewRequirements() {
+  if (!current) return;
+  const { contextHash } = reviewState(current.id);
+  return submitReview({ operation: 'draft-requirements', contextHash });
+}
+function chooseReviewProject(button) {
+  const input = button.form.elements.project;
+  input.value = button.value;
+  input.dispatchEvent(new Event('input'));
+  input.focus();
+}
+function planReviewRequirement(form) {
+  if (!current) return;
+  const state = reviewState(current.id), { requirement: requirementId, turn } = form.dataset;
+  const project = form.elements.project.value.trim();
+  if (!project) { state.error = '請輸入並確認專案名稱。'; renderReviewIfCurrent(current.id); return; }
+  state.disclosures[`turn:${turn}`] = true;
+  return submitReview({ operation: 'confirm-requirement-plan', contextHash: state.contextHash, requirementId, project },
+    () => { delete state.projects[requirementId]; });
+}
+const adoptionRoute = id => `/api/meetings/${encodeURIComponent(id)}/review-adoption`;
+function showAdoptedItem(itemId) {
+  $('#adoption-status').innerHTML = `已採納為私人草稿。<a href="#factory/personal/${esc(itemId)}" onclick="$('#adoption-dialog').close()">查看工作項目</a>`;
+  $('#adoption-dialog [type=submit]').hidden = true;
+  $('#adoption-dialog [type=button]').textContent = '關閉';
+}
+async function openReviewAdoption(button) {
+  const id = current.id, userId = me.id, epoch = reviewEpoch, planId = button.dataset.plan;
+  const dialog = $('#adoption-dialog'), form = dialog.querySelector('form');
+  button.disabled = true;
+  try {
+    const { draft, previewHash, itemId } = await api(adoptionRoute(id), json('POST', { planId }));
+    if (!sameReviewSession(userId, epoch) || current?.id !== id || tab !== 'review' || dialog.open) return;
+    const { source, requirements: [{ title, description, plan }] } = draft;
+    Object.assign(form.dataset, { id, planId, previewHash });
+    $('#adoption-preview').innerHTML = `<p>以下內容會獨立存入交付合成試作的個人工作區，只有你能查看。草稿保持未入列，實作與驗收仍需另行人工核准。</p>
+      <h3>${esc(title)}</h3><p>${esc(description)}</p><p>已確認專案 ${esc(plan.project)}（${esc(dt(plan.confirmedAt))}）</p>
+      ${renderReviewPlanDetails(plan)}
+      <p>需求引用 ${esc(source.requirementLines.join('、'))}。規劃引用 ${esc(source.planLines.join('、'))}。</p>
+      <details><summary>來源識別與版本</summary><dl><dt>會議 ID</dt><dd>${esc(source.meetingId)}</dd>
+        <dt>需求 ID</dt><dd>${esc(source.requirementId)}</dd><dt>規劃回合 ID</dt><dd>${esc(source.planId)}</dd>
+        <dt>會議脈絡雜湊</dt><dd>${esc(source.contextHash)}</dd><dt>逐字稿雜湊</dt><dd>${esc(source.transcriptHash)}</dd></dl></details>`;
+    $('#adoption-status').textContent = '';
+    form.querySelector('[type=submit]').hidden = false;
+    form.querySelector('[type=button]').textContent = '取消';
+    if (itemId) showAdoptedItem(itemId);
+    dialog.showModal();
+  } catch (error) {
+    if (sameReviewSession(userId, epoch) && current?.id === id) {
+      const state = reviewState(id);
+      if (error.status === 409) { invalidateReview(id); await loadReview(id, true); }
+      state.error = error.message;
+      renderReviewIfCurrent(id);
+    }
+  } finally { button.disabled = false; }
+}
+async function submitReviewAdoption(event) {
+  event.preventDefault();
+  const form = event.currentTarget, { id, planId, previewHash } = form.dataset;
+  const submit = form.querySelector('[type=submit]'), cancel = form.querySelector('[type=button]');
+  if (submit.disabled || submit.hidden || current?.id !== id || !me) return;
+  const userId = me.id, epoch = reviewEpoch, status = $('#adoption-status');
+  const active = () => sameReviewSession(userId, epoch) && current?.id === id && $('#adoption-dialog').open;
+  submit.disabled = cancel.disabled = true;
+  status.textContent = '正在儲存私人草稿…';
+  try {
+    const { itemId } = await api(adoptionRoute(id), json('POST', { planId, previewHash, confirm: true }));
+    if (active()) showAdoptedItem(itemId);
+  } catch (error) {
+    if (active()) {
+      status.textContent = error.message;
+      if ([404, 409].includes(error.status)) submit.hidden = true;
+    }
+  } finally { submit.disabled = cancel.disabled = false; }
+}
+async function submitReview(body, onSuccess) {
+  if (!current || !me) return;
+  const id = current.id, userId = me.id, epoch = reviewEpoch, state = reviewState(id);
+  if (rank(current.perm) < rank('view') || state.asking || state.clearing || state.loading) return;
+  if (body.operation && (!body.contextHash || state.needsRefresh)) return;
   state.asking = true;
+  state.operation = body.operation;
   state.error = '';
   renderReviewIfCurrent(id);
-  let contextChangedDuringAsk = false;
+  let contextChangedDuringAsk = false, saved = false;
   try {
-    if (rank(current.perm) >= rank('edit')) await saveNotes();
+    if (!body.operation && rank(current.perm) >= rank('edit')) await saveNotes();
     if (!sameReviewSession(userId, epoch)) return;
     const generation = state.contextGeneration;
-    const result = await api(`/api/meetings/${encodeURIComponent(id)}/review`, json('POST', { question: submitted, ...(image && { image }) }));
+    const result = await api(`/api/meetings/${encodeURIComponent(id)}/review`, json('POST', body));
     if (!sameReviewSession(userId, epoch)) return;
     if (generation !== state.contextGeneration) {
       invalidateReview(id);
@@ -1691,27 +1966,36 @@ async function askReview() {
     }
     state.messages = Array.isArray(result.messages) ? result.messages : [];
     state.contextHash = result.contextHash ?? null;
+    state.transcriptHash = result.transcriptHash ?? null;
     state.loaded = true;
     state.needsRefresh = false;
-    if (state.question === draft) state.question = '';
-    if (state.image === image) state.image = null;
+    onSuccess?.();
+    saved = true;
   } catch (error) {
     if (sameReviewSession(userId, epoch)) {
-      if (error.status === 409) invalidateReview(id);
+      if (error.status === 409) {
+        invalidateReview(id);
+        if (body.operation) await loadReview(id, true);
+      }
       state.error = error.message;
     }
   } finally {
     if (sameReviewSession(userId, epoch)) {
       state.asking = false;
+      state.operation = undefined;
       if (contextChangedDuringAsk) loadReview(id, true);
       renderReviewIfCurrent(id);
+      if (saved && body.operation && current?.id === id && tab === 'review') {
+        $('#review-panel .review-message:last-child > details > summary')?.focus();
+      }
     }
   }
 }
 async function clearReviewHistory() {
   if (!current || !me) return;
   const id = current.id, userId = me.id, epoch = reviewEpoch, state = reviewState(id);
-  if (rank(current.perm) < rank('view') || state.clearing || !window.confirm('清除你在這場會議的所有檢討對話？此動作無法復原。')) return;
+  const records = state.messages.some(turn => turn.requirements || turn.requirementPlan) ? '對話、需求與規劃草稿' : '檢討對話';
+  if (rank(current.perm) < rank('view') || state.clearing || state.asking || !window.confirm(`清除你在這場會議的所有${records}？此動作無法復原。`)) return;
   state.clearing = true;
   state.error = '';
   renderReviewIfCurrent(id);
@@ -1720,6 +2004,7 @@ async function clearReviewHistory() {
     if (!sameReviewSession(userId, epoch)) return;
     state.messages = Array.isArray(result.messages) ? result.messages : [];
     state.contextHash = result.contextHash ?? state.contextHash;
+    state.projects = {};
   } catch (error) {
     if (sameReviewSession(userId, epoch)) state.error = error.message;
   } finally {
@@ -1860,7 +2145,7 @@ function render(m) {
   const spkOpts = (cur, extra = '') => speakerIds.filter(x => x !== cur).map(x => `<option value="${x}">${esc(spk(m, x))}</option>`).join('') + extra;
   const bodies = {
     summary: tab === 'summary' ? `${busy && !m.summary ? `<p class="muted">⏳ ${STATUS[m.status][0]}…</p>`
-      : `${staleNote}${audioReviewNote}<div class="summary markdown">${renderSummary(m) || '<p class="muted">尚無摘要</p>'}</div>`}${meetingImages(m, 'summary', canEdit)}` : '',
+      : `${staleNote}${audioReviewNote}<div class="summary markdown">${renderSummary(m) || '<p class="muted">尚無摘要</p>'}${savedDiagram(m.summaryDiagram)}</div>`}${meetingImages(m, 'summary', canEdit)}` : '',
     notes: notesEditor(m, canEdit),
     review: tab === 'review' ? reviewPanel(m) : '',
     transcript: !m.segments.length ? `<p class="muted">${busy ? `⏳ ${STATUS[m.status][0]}…` : '沒有逐字稿'}</p>` : `
@@ -2286,6 +2571,8 @@ async function route() {
   const h = location.hash.slice(1);
   const diagram = $('#diagram-dialog');
   if (diagram.open && h.split(':')[0] !== diagram.dataset.meeting) diagram.close();
+  const adoption = $('#adoption-dialog');
+  if (adoption.open && h.split(':')[0] !== adoption.querySelector('form').dataset.id) adoption.close();
   if (draftId && h.split(':')[0] !== draftId) {
     const id = draftId;
     draftId = null;
@@ -2300,13 +2587,23 @@ async function route() {
   }
   const [id, sub] = h.split(':');
   $('#main').scrollTop = 0;
-  const r = h.startsWith('search') ? 'search' : ['new', 'actions', 'people', 'trash', 'me', 'admin'].includes(h) ? h : h ? '' : 'db';
+  const adoptedItemId = /^factory\/personal\/([0-9a-f-]{36})$/.exec(h)?.[1];
+  const factory = authInfo.factoryTrial && !me.mustChangePassword && (adoptedItemId || /^(factory|factory-settings)$/.test(h));
+  const r = factory ? 'factory' : h.startsWith('search') ? 'search' : ['new', 'actions', 'people', 'trash', 'me', 'admin'].includes(h) ? h : h ? '' : 'db';
   document.querySelectorAll('aside [data-r]').forEach(a => a.classList.toggle('on', a.dataset.r === r));
-  const go = r === 'search' ? showSearch(decodeURIComponent(h.slice('search='.length)))
+  const go = factory ? showFactory(h, adoptedItemId) : r === 'search' ? showSearch(decodeURIComponent(h.slice('search='.length)))
     : h === 'new' ? showNew() : h === 'actions' ? showActions() : h === 'trash' ? showTrash() : h === 'people' ? showPeople() : h === 'me' ? showMe() : h === 'admin' ? showAdmin()
-    : /^[0-9a-f-]{36}$/.test(id) ? openMeeting(id).then(() => sub?.startsWith('seg-') ? seek(+sub.slice(4)) : sub === 'notes' && setTab('notes'))
+    : /^[0-9a-f-]{36}$/.test(id) ? openMeeting(id).then(() => sub?.startsWith('seg-') ? seek(+sub.slice(4)) : ['notes', 'review'].includes(sub) && setTab(sub))
     : !h ? showDb() : null;
   Promise.resolve(go).catch(e => page(`<p class="err">${esc(e.message)}</p>`));
+}
+async function showFactory(hash, adoptedItemId) {
+  stop();
+  const userId = me.id;
+  const { renderFactory } = await import('/factory-trial.js');
+  if (me?.id !== userId || location.hash !== `#${hash}`) return;
+  page('<div class="factory"><h1>交付合成試作</h1><div id="factory-content" aria-busy="true"></div></div>');
+  await renderFactory($('#factory-content'), { api, json, esc, dt, tag }, hash === 'factory-settings', adoptedItemId);
 }
 window.addEventListener('hashchange', route);
 window.addEventListener('pagehide', () => { if (draftId && !pendingNotes.size && !uploading) fetch(`/api/meetings/${draftId}?ifEmpty=1`, { method: 'DELETE', keepalive: true }); });

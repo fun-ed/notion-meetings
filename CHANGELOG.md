@@ -4,6 +4,10 @@
 
 ## 尚未發版
 
+- Factory Trial 的個人工作區擁有者可預覽並確認採納私人會議規劃。工作項目只對本人可見，保留專案確認時間和逐字稿引用版本，並以未入列的草稿儲存。
+- 會議檢討可從已轉錄的音訊或影片產生附引用的私人需求草稿及專案建議。使用者確認單筆需求的專案後，可產生實作規劃、可驗證的驗收條件及待驗證假設。合成測試涵蓋專案確認、私人紀錄隔離、來源重排、撤權與無效引用。
+- `VIDEO_REQUIREMENTS=1` 開啟影片與音訊需求試作，預設關閉。可另外設定 TCP Repo 唯讀索引及 TCP Wiki Cognee 查詢。
+- 會議圖生成成功即儲存。摘要圖依會議權限分享，私人圖保存在原檢討回合。重新開啟後可放大預覽、下載 PNG 或複製含 Base64 圖片的 Markdown。
 - 預設轉錄模型升級為 `microsoft/mai-transcribe-2.5`（D-032）。兩組合成音檔通過端到端回歸，乾淨音檔命中 45/45 個術語，嚴苛音檔命中 44/45。兩組講者一致性都是 9/9，簡體字都是 0。
 - 新增獨立 ASR 與摘要評測、摘要語意檢查與逐字稿證據、會議處理歷程、Azure-only ZDR 路由、摘要請求重送防護與手動 Notion 匯出。TCP 術語可在本機從四個 repo 擷取候選並對齊已核准的別名。[驗證報告](docs/research/meeting-intelligence-reliability-verification.md)
 - Phase 4.1 的 Notion 匯出以精確比對與日誌保護專屬範圍。Notion API 未提供頁級原子 compare-and-swap，人工編輯仍可能與匯出競爭。真人錄音、回聽與 Notion 實頁驗收維持 PENDING，發版判定為 NO-GO。 [驗收報告](docs/research/2026-12-11-release-blocker-verification.md)

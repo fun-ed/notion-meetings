@@ -76,9 +76,32 @@ OpenRouter 只允許 Azure ZDR 路由。每次處理在會議資料夾的 `runs/
 
 每則回答保留生成時的會議內容雜湊。會議內容在模型處理中改變時拒絕保存並提示重新提問；已保存回答若與目前內容版本不同，介面顯示過期提示，引用維持文字而不跳轉，避免 section 重新排序後指向錯誤發言。用量與儲存時間不影響內容版本。
 
+「從逐字稿產生需求草稿」適用於已完成轉錄的音訊或影片。`POST /review` 的 `draft-requirements` 操作依目前帶行號的逐字稿產生 `requirements`，每筆保存伺服器產生的 ID、標題、描述、引用行號和專案建議。沒有可靠專案建議時，介面顯示「未知」，使用者可自行輸入名稱。
+
+`confirm-requirement-plan` 依登入者、會議、草稿 ID、`contextHash` 與逐字稿雜湊查核來源。使用者確認非空白的專案名稱後，服務送出目前逐字稿及這一筆草稿，以 `requirementPlan` 保存專案確認、實作步驟、驗收條件、引用與待驗證假設。兩個操作共用私人檢討的模型、權限、傳輸政策與用量紀錄。團隊知識依目的地過濾，私人自由問答不送入這兩項操作。專案名稱只作為私有標籤。成功的確認與規劃一起保存，同一筆草稿可產生一份規劃。
+
+同時設定 `VIDEO_REQUIREMENTS=1` 與 `FACTORY_TRIAL=1` 後，個人工作區擁有者可預覽並明確確認採納本人已確認的規劃。伺服器依會議與私人規劃回合讀取來源，重查會議存取權、會議脈絡雜湊、逐字稿雜湊及引用行號。確認綁定預覽雜湊。相同擁有者、會議與需求重送時，回傳同一筆工作項目 ID。
+
+採納只複製標題、描述、已確認專案、實作步驟、驗收條件、確認時間及引用識別與版本。逐字稿原文、筆記、團隊知識、專案建議及待驗證假設留在原處。草稿存於 `factory-trial.json` 的 `personal.adoptedItems`，只有原採納者仍是該工作區擁有者時可讀，既有與後續分享授權皆不包含這些草稿。清除檢討或會議後，已採納草稿保留採納時的快照，來源連結仍依會議權限開啟。這些草稿保持開啟且未入列，既有試作執行及核准操作不會讀取它們。停用試作即可關閉入口，舊版 Factory Trial 不讀取這個私有欄位。
+
 前端將提示詞設定、完整問題與回答回合分別收合。問題與回答使用安全 Markdown 顯示，圖片只顯示使用者附加並已驗證格式的 Base64 資料。預設展開最新回合，使用者的展開選擇只留在目前帳號的前端狀態，不寫進會議或私人對話檔。頁籤以明顯選取樣式及方向鍵、Home／End 切換。
 
 會議底部待辦沿用 `actions` 陣列，分類使用既有 `owner`／`done`，不新增分類欄位。拖曳或上下移動會經既有 PATCH 儲存整個陣列的順序作為優先序，仍需 edit；view／readonly 可分類檢視，不能調整順序。儲存失敗保留原順序，儲存中鎖定重排與勾選，回應不覆蓋已切換到的會議。更新摘要時，`parseActions()` 依事項文字與負責人對應，保留既有順序及完成狀態，引用採用新摘要；新增事項依摘要順序附加，已移除的事項不保留。
+
+### 影片需求試作開關與知識來源
+
+`VIDEO_REQUIREMENTS=1` 開啟私人檢討的需求草稿、專案確認和規劃。未設定時，UI 隱藏入口，API 拒絕這些操作。先前的私人紀錄仍可讀取。採納另需 `FACTORY_TRIAL=1` 和獨立的 `DATA_DIR`。可用下列方式啟動隔離的來源版試作：
+
+```sh
+PORT=3933 DATA_DIR="$(mktemp -d)" VIDEO_REQUIREMENTS=1 FACTORY_TRIAL=1 mise exec -- npm run start:magpie
+```
+
+影片需求開啟後，同時是系統管理員及該會議的擁有者可在私人檢討使用已設定的知識來源：
+
+- `TCP_INFRA_INDEX_PATH` 指向 `tcp-infra-intelligence` 已產出的 SQLite 快照，使用絕對路徑和僅擁有者可讀的檔案與目錄。查詢不刷新索引，並附上 repo、ref、SHA、檔案定位及快照狀態。未找到可用快照或存在 SQLite sidecar 時顯示不可用。
+- `TCP_WIKI_COGNEE_API_KEY` 由啟動環境提供可讀取 `tcp-onboard-wiki-v2` 的 Cognee 憑證。查詢只把手動輸入的關鍵字送到 `https://cognee.curl.rs` 的 graph recall。若實例已有資料傳輸政策，`cognee` 需允許該 origin。回應保留可用的來源識別，缺少連結時會標示。
+
+查詢結果只顯示在目前頁面，不保存到私人紀錄，也不自動寫入 Plan、模型提示或 CI。`POST /api/meetings/:id/review-knowledge` 只接受 `{source, term}`，回傳 `{status, items, message?}`。
 
 ## 會議圖片
 
@@ -92,7 +115,9 @@ OpenRouter 只允許 Azure ZDR 路由。每次處理在會議資料夾的 `runs/
 
 `server.js` 的 `MEETING_DIAGRAM_PROMPT` 是兩個入口共用的內建提示詞。依來源選擇流程圖、時間軸或主題分組，最多六個重點，保留原文的術語、數字和已確認的決議。使用者只需選擇出圖來源，介面不提供提示詞輸入。
 
-伺服器在 Magpie 模式下呼叫本機 `POST /v1/images/generations`，使用 `codex/gpt-image-2.6-flare` 回傳 PNG。公司 LiteLLM 模式不會轉送會議內容給 Magpie。圖像在目前對話框預覽，可下載 PNG 到本機。關閉預覽後釋放圖片，生成圖不寫回會議資料或私人問答。
+伺服器在 Magpie 模式下呼叫本機 `POST /v1/images/generations`，使用 `codex/gpt-image-2.6-flare` 回傳 PNG。公司 LiteLLM 模式不會轉送會議內容給 Magpie。出圖成功就儲存，下載 PNG 可另外操作。摘要出圖需 edit 才會寫入 `meeting.json` 的 `summaryDiagram`，檢視者可照常預覽、下載。每場會議保留一張摘要圖，只有標題和摘要版本相符時才顯示。私人圖儲存在 `reviews.json` 的原問答回合，每回合保留一張，每人每場會議的私人生成圖合計最多 24,000,000 個 Base64 字元，超出時優先保留較新的圖。
+
+重新開啟頁面可預覽圖片，點圖開啟同一個放大與下載對話框。「複製含圖 Markdown」會加入 Base64 圖片語法，原始摘要、問答與模型輸入保留原文。
 
 ## 學習迴圈（D-020）
 
@@ -175,8 +200,10 @@ summarizing：summarize() 與 suggestSpeakers() 同時執行；建議失敗不�
 | `GET /api/ai`；`PUT /api/admin/ai`；`POST /api/admin/ai/models/:id/test` | 模型與 Agent 設定（非 admin 只看到啟用的 Agent 名稱） |
 | `GET`／`PUT /api/review-prompts` | 讀取內建提示詞與本人 custom 清單；PUT `{custom:[{id,title,prompt}]}` 只修改本人版本，內建提示詞不變 |
 | `GET`／`POST`／`DELETE /api/meetings/:id/review` | 私人 Q&A。GET 回本人 messages，POST `{question, image?}` 依會議與本人對話回答，`image` 接收 Base64 或 data URL。DELETE 清除本人對話。均需 view，併發提問回 409 |
+| `POST /api/meetings/:id/review`（需求） | `{operation: 'draft-requirements', contextHash}` 產生需求草稿。`{operation: 'confirm-requirement-plan', contextHash, requirementId, project}` 確認專案並產生單筆規劃與驗收條件。需 view。`contextHash` 取自本人 review GET 或 POST 回應。來源過期回 409，找不到本人草稿回 404，模型輸出不符格式或引用無效回 502 |
+| `POST /api/meetings/:id/review-adoption` | Factory Trial 個人工作區擁有者且可檢視會議。`{planId}` 預覽本人已確認的規劃。`{planId, previewHash, confirm: true}` 重新核對來源並儲存私人草稿，回 `{itemId}`。來源或預覽過期回 409。 |
 | `POST /api/meetings/:id/images`、`POST`／`DELETE /api/meetings/:id/images?id=<imageId>` | 插入 `{field, image}`、辨識指定圖片或移除。均需 edit。辨識使用會議的模型，結果跟隨圖片保存 |
-| `POST /api/meetings/:id/diagram` | `{}` 以摘要出圖，`{turnId}` 以本人指定的私人檢討出圖。需 view，成功回傳 `image/png`，同帳號同時產生另一張回 409 |
+| `POST /api/meetings/:id/diagram` | `{}` 以摘要出圖，`{turnId}` 以本人指定的私人檢討出圖。需 view，成功回傳 `image/png`，`X-Diagram-Saved: 1` 表示已儲存。摘要圖需 edit 才能儲存，同帳號同時產生另一張回 409 |
 | `POST`／`GET /api/meetings/:id/shares`；`POST`／`DELETE /api/shares/:token` | 建立、列出、開啟、撤銷分享連結 |
 | `POST`／`DELETE /api/meetings/:id/comments` | 留言（需 comment 權限；刪除限本人或擁有者） |
 | `GET /api/search?q=` | 搜尋，回傳 `{terms, results[]}`；語法與計分見 D-011 |
