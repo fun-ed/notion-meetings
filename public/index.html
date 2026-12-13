@@ -290,6 +290,21 @@
   .notes-tools button:focus-visible, .section-row button:focus-visible, .section-row input:focus-visible, .notes:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .copy-source { position:fixed; left:-10000px; top:0; width:800px; pointer-events:none; }
   .copy-source .todo { display:block; }
+  .factory { max-width:960px; overflow-wrap:anywhere; }
+  .factory-grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+  .factory label:not(.factory-check) { display:grid; gap:4px; min-width:0; }
+  .factory :is(input:not([type=checkbox]), textarea) { min-width:0; width:100%; border:1px solid var(--line); border-radius:8px; padding:5px 8px; }
+  .factory :is(input, textarea):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .factory form, .factory details, .factory .row { margin-block:12px; }
+  .factory .row { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+  .factory select { min-width:0; }
+  .factory .tabs { margin-block:16px; }
+  .factory section { border-top:1px solid var(--line); margin-top:24px; padding-top:8px; }
+  .factory dl { display:grid; grid-template-columns:minmax(5em, max-content) minmax(0, 1fr); gap:4px 12px; margin-block:8px; }
+  .factory dt { color:var(--muted); }
+  .factory dd { margin:0; }
+  .factory summary { cursor:pointer; }
+  .factory blockquote { white-space:pre-wrap; margin:12px 0; padding-inline-start:12px; border-inline-start:3px solid var(--line); }
   [hidden] { display:none !important; }
   @media (prefers-reduced-motion:reduce) { *, ::before, ::after { animation:none !important; transition:none !important; } }
   @media (pointer:coarse) { button, select { min-height:40px; } aside a { padding:9px 12px; } .side-more { opacity:1; min-height:0; } }
@@ -331,6 +346,7 @@
   <a href="#actions" data-r="actions">✅ 待辦事項</a>
   <a href="#people" data-r="people">👥 成員與團隊</a>
   <a href="#trash" data-r="trash">🗑️ 垃圾桶</a>
+  <a href="#factory" data-r="factory" id="nav-factory" hidden>交付合成試作</a>
   <div class="side-h">最近的會議</div>
   <nav id="list"></nav>
   <div class="side-h">帳號</div>
@@ -454,6 +470,7 @@ function renderWho() {
       : `<a href="${esc(app.repo)}/releases" target="_blank" rel="noopener">版本紀錄 →</a>`}` : '';
   checkLatest();
   $('#nav-new').hidden = me.role === 'readonly';
+  $('#nav-factory').hidden = !authInfo.factoryTrial || me.mustChangePassword;
 }
 
 function showLogin(mode = authInfo.needsSetup ? 'register' : 'login') {
@@ -484,7 +501,7 @@ let latest = null, latestChecked = false;
 const newerThan = (v, cur) => { const a = v.split('.').map(Number), b = cur.split('.').map(Number), i = a.findIndex((x, k) => x !== (b[k] ?? 0)); return i >= 0 && a[i] > (b[i] ?? 0); };
 async function checkLatest() {
   // An older server (UI reloaded before the server restarted) sends no app info: skip instead of breaking login.
-  if (latestChecked || !authInfo.app?.repo?.startsWith('https://github.com/')) return;
+  if (authInfo.factoryTrial || latestChecked || !authInfo.app?.repo?.startsWith('https://github.com/')) return;
   latestChecked = true;
   try {
     const r = await (await fetch(`https://api.github.com/repos/${authInfo.app.repo.slice(19)}/releases/latest`)).json();
@@ -558,6 +575,7 @@ async function showAdmin() {
   const a = await api('/api/admin');
   const when = iso => iso ? dt(iso) : '—';
   page(`<div class="icon">🛡️</div><h1>管理後台</h1>
+    ${authInfo.factoryTrial ? '<p><a href="#factory-settings">模型與 Agent：試作入口預設</a></p>' : ''}
     <h2 class="h2">註冊</h2>
     <label><input type="checkbox" ${a.settings.registration ? 'checked' : ''} onchange="adminSet({ registration: this.checked })"> 開放新使用者註冊</label>
     <h2 class="h2">使用者</h2>
@@ -2300,13 +2318,22 @@ async function route() {
   }
   const [id, sub] = h.split(':');
   $('#main').scrollTop = 0;
-  const r = h.startsWith('search') ? 'search' : ['new', 'actions', 'people', 'trash', 'me', 'admin'].includes(h) ? h : h ? '' : 'db';
+  const factory = authInfo.factoryTrial && !me.mustChangePassword && /^(factory|factory-settings)$/.test(h);
+  const r = factory ? 'factory' : h.startsWith('search') ? 'search' : ['new', 'actions', 'people', 'trash', 'me', 'admin'].includes(h) ? h : h ? '' : 'db';
   document.querySelectorAll('aside [data-r]').forEach(a => a.classList.toggle('on', a.dataset.r === r));
-  const go = r === 'search' ? showSearch(decodeURIComponent(h.slice('search='.length)))
+  const go = factory ? showFactory(h) : r === 'search' ? showSearch(decodeURIComponent(h.slice('search='.length)))
     : h === 'new' ? showNew() : h === 'actions' ? showActions() : h === 'trash' ? showTrash() : h === 'people' ? showPeople() : h === 'me' ? showMe() : h === 'admin' ? showAdmin()
     : /^[0-9a-f-]{36}$/.test(id) ? openMeeting(id).then(() => sub?.startsWith('seg-') ? seek(+sub.slice(4)) : sub === 'notes' && setTab('notes'))
     : !h ? showDb() : null;
   Promise.resolve(go).catch(e => page(`<p class="err">${esc(e.message)}</p>`));
+}
+async function showFactory(hash) {
+  stop();
+  const userId = me.id;
+  const { renderFactory } = await import('/factory-trial.js');
+  if (me?.id !== userId || location.hash !== `#${hash}`) return;
+  page('<div class="factory"><h1>交付合成試作</h1><div id="factory-content" aria-busy="true"></div></div>');
+  await renderFactory($('#factory-content'), { api, json, esc, dt, tag }, hash === 'factory-settings');
 }
 window.addEventListener('hashchange', route);
 window.addEventListener('pagehide', () => { if (draftId && !pendingNotes.size && !uploading) fetch(`/api/meetings/${draftId}?ifEmpty=1`, { method: 'DELETE', keepalive: true }); });

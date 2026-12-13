@@ -240,7 +240,7 @@ test('failed note saves retain the pending draft and still allow navigation', as
   const warnings = [], pendingNotes = new Map([['meeting', '# unsaved']]);
   const context = vm.createContext({
     pendingNotes, saveNotes: async () => { throw Error('offline'); }, alert: text => warnings.push(text),
-    rec: null, me: {}, draftId: null, uploading: false, location: { hash: '#actions' }, $: () => ({}),
+    rec: null, me: {}, authInfo: {}, draftId: null, uploading: false, location: { hash: '#actions' }, $: () => ({}),
     document: { querySelectorAll: () => [] }, showActions: () => { opened++; },
   });
   vm.runInContext(script.slice(script.indexOf('async function route()'), script.indexOf("window.addEventListener('hashchange'")), context);
@@ -252,7 +252,7 @@ test('failed note saves retain the pending draft and still allow navigation', as
 
 test('leaving an untouched new meeting asks the server to discard it, once', async () => {
   const calls = [], context = vm.createContext({
-    pendingNotes: new Map(), saveNotes: async () => {}, rec: null, me: {}, draftId: 'draft', uploading: false, location: { hash: '#actions' }, $: () => ({}),
+    pendingNotes: new Map(), saveNotes: async () => {}, rec: null, me: {}, authInfo: {}, draftId: 'draft', uploading: false, location: { hash: '#actions' }, $: () => ({}),
     document: { querySelectorAll: () => [] }, showActions: () => {}, refreshList: () => {},
     api: async (url, opts) => { calls.push([url, opts.method]); return { ok: true, purged: true }; },
   });

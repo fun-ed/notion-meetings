@@ -14,6 +14,7 @@ import * as OpenCC from 'opencc-js';
 import * as auth from './auth.js';
 import * as ai from './ai.js';
 import { loadMarkdownRuntime } from './ui-assets.js';
+import { createFactoryTrial } from './factory-trial.js';
 
 import { REVIEW_PROMPTS } from './review-prompts.js';
 import { validateFaithfulness } from './faithfulness.js';
@@ -1339,6 +1340,8 @@ const send = (res, status, body, headers = {}) => {
 };
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const need = (ok, status = 403, message = '沒有權限') => { if (!ok) throw fail(status, message); };
+const factoryTrial = !COMPILED && process.env.FACTORY_TRIAL === '1' && process.env.DATA_DIR
+  ? createFactoryTrial({ dataDir: DATA, db, nowIso, need }) : null;
 const USERNAME = /^[a-zA-Z0-9._-]{3,32}$/;
 const cleanAgentId = v => String(v ?? '').replace(/[^\w-]/g, '').slice(0, 40);
 const reviewPromptIds = new Set(REVIEW_PROMPTS.map(p => p.id));
@@ -1599,7 +1602,7 @@ async function accountRoute(req, res, url, user) {
     if (a === 'me' && req.method === 'GET') {
       const { settings, users } = await db.read();
       return send(res, 200, { user: auth.publicUser(user), registration: settings.registration || !users.length, needsSetup: !users.length,
-        app: { version: pkg.version, repo: pkg.repository } });
+        app: { version: pkg.version, repo: pkg.repository }, ...(factoryTrial && { factoryTrial: true }) });
     }
     if (a === 'register' && req.method === 'POST') {
       const { username, password, displayName } = await readJson(req);
@@ -1790,6 +1793,10 @@ async function route(req, res) {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
     return res.end(MARKDOWN_RUNTIME);
   }
+  if (factoryTrial && url.pathname === '/factory-trial.js' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    return pipeline(fs.createReadStream(path.join(ROOT, 'public', 'factory-trial.js')), res);
+  }
   if (url.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (EMBEDDED_UI) return res.end(EMBEDDED_UI);
@@ -1806,6 +1813,12 @@ async function route(req, res) {
     if (res.headersSent) return;
   }
   need(user, 401, '請先登入');
+  if (factoryTrial && coll === 'factory-trial') {
+    need(url.pathname === `/api/factory-trial${id ? `/${id}` : ''}`, 404, '找不到試作頁面');
+    need(req.method === 'GET' || (id && req.method === 'POST'), 405, '不支援此操作');
+    const result = await factoryTrial(id, uid, req.method === 'POST' ? await readJson(req) : undefined);
+    return send(res, result.status, result.body, { 'Cache-Control': 'no-store' });
+  }
   if (coll === 'ai' && !id && req.method === 'GET') {
     const cfg = ai.withBuiltins(await aiStore.read());
     if (user.role === 'admin') return send(res, 200, await withKeyStatus(cfg));
