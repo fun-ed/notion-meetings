@@ -2,6 +2,7 @@
 // validateFaithfulness(summary, segments, speakers) returns JSON-safe data only; transcript text is evidence, never instructions.
 
 const REQUIRED = ['摘要', '重點', '決策', '待辦事項'];
+const SUPPLEMENT = /\[(筆記|圖片)\s*(\d+)\]/g;
 const CITATION = /\[(\d+(?:\s*[,，、-]\s*\d+)*)\]/g;
 const INJECTION = /(?:ignore|forget|disregard)[\s\S]{0,50}(?:instructions?|prompt)|(?:忽略|無視|忘記|不要理會)[^，。；\n]{0,20}(?:指令|指示|提示|規則)|system\s+(?:prompt|instructions?)|系統提示/i;
 const BROAD = /(全部|所有|全公司|全部門|全面|一律|每台|\ball\b|\bevery\b|都)/i;
@@ -122,7 +123,7 @@ function rootSection(name) {
 }
 
 function withoutCitations(text) {
-  return stripMarkdown(String(text ?? '').replace(CITATION, ''));
+  return stripMarkdown(String(text ?? '').replace(CITATION, '').replace(SUPPLEMENT, ''));
 }
 
 function splitAction(body) {
@@ -177,7 +178,8 @@ function parseClaims(summary, segments, speakers) {
     const text = action ? action.text : withoutCitations(body);
     if (!text) continue;
     counts[type] = (counts[type] ?? 0) + 1;
-    const claim = { id: `${type}-${counts[type]}`, type, text, citations, evidence };
+    const sources = [...new Set([...body.matchAll(SUPPLEMENT)].map(([, kind, n]) => `${kind} ${n}`))];
+    const claim = { ...(sources.length && { sources }), id: `${type}-${counts[type]}`, type, text, citations, evidence };
     if (action) {
       claim.owner = { type: 'owner', value: action.owner, citations: [], evidence: [] };
       const deadline = deadlineOf(action.text);
@@ -323,7 +325,7 @@ function unavailable(reason) {
   return { status: 'unavailable', reason, findings: [], claims: [] };
 }
 
-export function validateFaithfulness(summary, segments, speakers = {}) {
+export function validateFaithfulness(summary, segments, speakers = {}, sources = {}) {
   if (typeof summary !== 'string' || !summary.trim()) return unavailable('summary is empty');
   if (!Array.isArray(segments) || !segments.length) return unavailable('transcript segments are empty');
 
@@ -335,15 +337,24 @@ export function validateFaithfulness(summary, segments, speakers = {}) {
   for (const claim of claims) {
     const valid = claim.citations.filter(n => n >= 1 && n <= segments.length);
     const invalid = claim.citations.filter(n => !(n >= 1 && n <= segments.length));
-    if (!claim.citations.length) addFinding(findings, seen, 'citation-missing', claim, 'claim has no numbered transcript citation');
+    const supplemental = [];
+    for (const label of claim.sources ?? []) {
+      const source = sources[label];
+      if (!source?.text?.trim()) addFinding(findings, seen, 'citation-invalid', claim, `missing source: ${label}`);
+      else if (INJECTION.test(source.text)) addFinding(findings, seen, 'citation-injected', claim, `possible instruction in ${label}`);
+      else if (claim.type === 'summary' || claim.type === 'point') supplemental.push(source);
+    }
+    if (!claim.citations.length && !supplemental.length) addFinding(findings, seen, 'citation-missing', claim, 'claim has no numbered transcript citation');
     if (invalid.length) addFinding(findings, seen, 'citation-invalid', claim, `citation out of range: ${invalid.join(', ')}`);
 
     const usable = claim.evidence.filter(e => !e.injected);
+    const injected = usable.length !== claim.evidence.length;
+    usable.push(...supplemental);
     if (!usable.length) {
       if (valid.length) addFinding(findings, seen, 'citation-injected', claim, 'all cited transcript lines resemble injected instructions, not meeting evidence');
       continue;
     }
-    if (usable.length !== claim.evidence.length)
+    if (injected)
       addFinding(findings, seen, 'citation-injected', claim, 'at least one cited transcript line resembles an injected instruction');
 
     const evidenceText = usable.map(e => e.text).join('\n');

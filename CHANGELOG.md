@@ -1,16 +1,29 @@
-# 變更紀錄
+# Changelog
 
-每一版列出新增內容與當時的驗證結果；版本號在 `package.json`，時間一律是台灣時間（GMT+8）。決策理由在 [docs/decisions.md](docs/decisions.md)，評測數據在 [docs/research/](docs/research/)。
+Dates use Taiwan time (GMT+8). See [design decisions](docs/decisions.md) and [evaluation reports](docs/research/) for details.
 
-## 尚未發版
+## 0.16.0 (2026-12-16, GMT+8)
 
-- Factory Trial 的個人工作區擁有者可預覽並確認採納私人會議規劃。工作項目只對本人可見，保留專案確認時間和逐字稿引用版本，並以未入列的草稿儲存。
-- 會議檢討可從已轉錄的音訊或影片產生附引用的私人需求草稿及專案建議。使用者確認單筆需求的專案後，可產生實作規劃、可驗證的驗收條件及待驗證假設。合成測試涵蓋專案確認、私人紀錄隔離、來源重排、撤權與無效引用。
-- `VIDEO_REQUIREMENTS=1` 開啟影片與音訊需求試作，預設關閉。可另外設定 TCP Repo 唯讀索引及 TCP Wiki Cognee 查詢。
-- 會議圖生成成功即儲存。摘要圖依會議權限分享，私人圖保存在原檢討回合。重新開啟後可放大預覽、下載 PNG 或複製含 Base64 圖片的 Markdown。
-- 預設轉錄模型升級為 `microsoft/mai-transcribe-2.5`（D-032）。兩組合成音檔通過端到端回歸，乾淨音檔命中 45/45 個術語，嚴苛音檔命中 44/45。兩組講者一致性都是 9/9，簡體字都是 0。
-- 新增獨立 ASR 與摘要評測、摘要語意檢查與逐字稿證據、會議處理歷程、Azure-only ZDR 路由、摘要請求重送防護與手動 Notion 匯出。TCP 術語可在本機從四個 repo 擷取候選並對齊已核准的別名。[驗證報告](docs/research/meeting-intelligence-reliability-verification.md)
-- Phase 4.1 的 Notion 匯出以精確比對與日誌保護專屬範圍。Notion API 未提供頁級原子 compare-and-swap，人工編輯仍可能與匯出競爭。真人錄音、回聽與 Notion 實頁驗收維持 PENDING，發版判定為 NO-GO。 [驗收報告](docs/research/2026-12-11-release-blocker-verification.md)
+### Meeting scope and summaries
+
+- Exclude speakers, set start and end times for each recording, and add breaks with a custom resume time or a 5, 10 or 15 minute preset. The transcript and the next summary use the same selection. Turns that cross a boundary are excluded in full. You can restore the full transcript at any time.
+- Follow a citation to the recording, a line in My Notes or a note image. Summaries can use recognized text from note images. Decisions and action items still require transcript evidence.
+- Inserting an image in My Notes or Summary now sends it to the configured meeting model for recognition and may incur charges. Failed requests leave the image available for retry. Private review images are sent only with the question.
+- Keep custom instructions when switching tabs and reuse submitted instructions for later summaries. The glossary editor now has more space and a visible focus border.
+- Reopen saved meeting diagrams to zoom, download a PNG or copy Markdown with an embedded image. Private diagrams stay in their original review conversation.
+
+### Transcription and review
+
+- Upgrade the default transcription model to `microsoft/mai-transcribe-2.5`. Transcription uses Azure with zero data retention and no fallback. Shared glossary terms require approval before transmission.
+- Save processing history, check summary claims against their sources and prevent duplicate summary requests. Evaluate transcription and summaries independently. [Verification report](docs/research/meeting-intelligence-reliability-verification.md)
+- Protect manual Notion exports with exact region matching and a write journal. Concurrent edits can still race with a write. Phase 4.1 remains **NO-GO** for production use. The noisy audio test exposed a scope error, and real meeting recordings, human listening checks and a live Notion page still need verification. [Acceptance report](docs/research/2026-12-11-release-blocker-verification.md)
+- Enable `VIDEO_REQUIREMENTS=1` to try private requirements and project planning from transcribed media. Review cited requirements before adopting a plan in your personal Factory Trial workspace. The trial is off by default.
+
+### Dependencies and verification
+
+- Updated `@anthropic-ai/sdk` to 1.21.0, `marked` to 18.4.2, `jsdom` to 31.3.0 and `jdx/mise-action` to v5.6.2. The npm audit reported no known vulnerabilities.
+- All 267 tests passed. The macOS arm64 executable passed startup and embedded UI checks. It recognized 45 of 45 terms in clean synthetic audio and 44 of 45 in noisy audio, missing OAuth. Both recordings kept all nine speaker assignments and produced no Simplified Chinese characters.
+- Verified the architecture and SHA-256 checksum of each executable. The macOS x64, Linux arm64, Linux x64 and Windows x64 binaries have not been run locally.
 
 ## 0.15.0（2026-11-19，GMT+8）
 

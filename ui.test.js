@@ -114,7 +114,7 @@ test('summary Markdown preserves action indexes, saved completion and citation t
   assert.deepEqual(inputs.map(input => input.getAttribute('onchange')), [1, 2, 3].map(i => `setDone("meeting", ${i}, this.checked)`));
   assert.ok(box.querySelector('label.todo.done'));
   assert.equal(box.querySelector('a.cite').getAttribute('onclick'), 'return seek(2)');
-  assert.ok([...box.querySelectorAll('a.cite')].some(a => a.textContent === '[2-3]' && a.getAttribute('onclick') === 'return seek(2)'));
+  assert.ok([...box.querySelectorAll('a.cite')].some(a => a.textContent === '[逐字稿 2-3]' && a.getAttribute('onclick') === 'return seek(2)'));
   assert.equal(box.querySelector('code a, pre a, a a'), null);
   assert.equal(box.querySelector('a[href="https://example.com/3"]').textContent, '文件');
   assert.equal(JSON.stringify(m), before, 'rendering must not mutate stored Markdown or actions');
@@ -927,4 +927,109 @@ test('audioReviewRequired labels the decision section as pending human confirmat
   assert.ok(heading.textContent.includes('待人工確認'));
   const clear = context.renderSummary({ summary: '## 決策\n保留錄音', actions: [], audioReviewRequired: false });
   assert.ok(!clear.includes('待人工確認'));
+});
+
+test('meeting scope accepts start, end, preset and custom pauses and keeps instructions across tabs', async () => {
+  const m = meetingFixture({ status: 'done', sections: [{ id: 'a', title: 'Audio', transcribed: true }],
+    segments: [{ sectionId: 'a', speaker: 0, start: 1, end: 2, text: 'First' }, { sectionId: 'a', speaker: 1, start: 20, end: 30, text: 'Second' }] });
+  const { context, set, run } = fullUiContext(async (path, opts = {}) => {
+    if (path === '/api/meetings') return apiResponse([]);
+    if (opts.method === 'PATCH') m.scope = JSON.parse(opts.body).scope;
+    if (path.endsWith('/summarize')) m.instructions = JSON.parse(opts.body).instructions;
+    return apiResponse(m);
+  });
+  set({ current: m, me: { id: 'user' }, tab: 'summary' });
+  run('render(current)');
+  const $ = selector => context.document.querySelector(selector);
+  assert.equal($('textarea.glossary').rows, 3);
+  $('#instr').value = 'Only deadlines';
+  run($('#instr').getAttribute('oninput').replace('this.value', `document.querySelector('#instr').value`));
+  run("setTab('notes')");
+  $('[name=speaker]').checked = true;
+  $('[name=start]').value = '00:20';
+  $('[name=end]').value = '01:10:00';
+  $('fieldset').insertAdjacentHTML('beforeend', run('breakRow()'));
+  $('[name=pause]').value = '30:00';
+  for (const n of [5, 10, 15]) {
+    run(`resumeAfter(document.querySelector('.pause-row button'), ${n})`);
+    assert.equal($('[name=resume]').value, `${30 + n}:00`);
+  }
+  $('[name=resume]').value = '42:15';
+  await run(`saveScope(document.querySelector('.scope form'))`);
+  assert.deepEqual(m.scope, { speakers: [0], ranges: [{ id: 'a', start: 20, end: 4200, breaks: [{ start: 1800, end: 2535 }] }] });
+  await run('resummarize()');
+  run("setTab('summary')");
+  assert.equal($('#instr').value, 'Only deadlines');
+  assert.equal($('#instr').closest('details').open, true);
+  assert.throws(() => run("scopeTime('00:60')"), /時間/);
+  run("current.perm = 'view'; render(current)");
+  assert.equal($('.scope'), null);
+});
+
+test('summary citations select the original note line or highlight the numbered notes image, never stale sources', () => {
+  const { set, run, dom } = fullUiContext();
+  const m = meetingFixture({ status: 'done', sections: [{ id: 'a', title: 'Audio', transcribed: true }],
+    segments: [{ sectionId: 'a', text: 'spoken', speaker: 0, start: 0, end: 1 }], notes: 'topic\n\nsecond note',
+    images: [{ field: 'summary', description: 'unrelated' }, { field: 'notes' }, { field: 'notes', description: 'diagram' }],
+    summary: '## 摘要\n- spoken [1]\n- topic [筆記 3]\n- diagram [圖片 2]\n- absent [圖片 1][筆記 2]\n- code `[圖片 2]`' });
+  set({ current: m, me: { id: 'u' }, tab: 'summary' });
+  run('render(current)');
+  const $ = selector => dom.window.document.querySelector(selector);
+  const refs = () => [...dom.window.document.querySelectorAll('.summary .cite')];
+  assert.deepEqual(refs().map(el => el.textContent), ['[逐字稿 1]', '[筆記 3]', '[圖片 2]']);
+  run(refs()[1].getAttribute('onclick').slice(7));
+  assert.equal($('#notes').value.slice($('#notes').selectionStart, $('#notes').selectionEnd), 'second note');
+  run("setTab('summary')");
+  run(refs()[2].getAttribute('onclick').slice(7));
+  assert.match($('#notes-image-2.hl').textContent, /diagram/);
+  run("current.perm = 'view'; showNoteSource('筆記', 3)");
+  assert.match($('.note-source').textContent, /second note/);
+  run("current.summaryStale = true; setTab('summary')");
+  assert.deepEqual(refs().map(el => el.textContent), ['[逐字稿 1]']);
+});
+
+test('inserting shared images recognizes once, preserves failed uploads for retry, and keeps review attachments private', async () => {
+  const calls = [];
+  let finish;
+  const { dom, run, set } = fullUiContext(async (path, opts) => {
+    calls.push([path, opts.method]);
+    if (path.endsWith('/images')) {
+      const { field } = JSON.parse(opts.body);
+      return apiResponse({ image: { id: field, field, mime: 'image/png', data: 'abcd' } }, 201);
+    }
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const { document } = dom.window;
+  const dialog = document.querySelector('#image-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  set({ current: meetingFixture({ status: 'done', summary: 'old', sections: [{ id: 's', transcribed: true }] }), me: { id: 'u' }, tab: 'notes' });
+  run(`imageSource = async () => 'data:image/png;base64,abcd'; render(current)`);
+  const insert = field => run(`openImageDialog('${field}'); submitMeetingImage({preventDefault() {}, currentTarget: document.querySelector('#image-dialog form')})`);
+  await insert('notes');
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1][0].endsWith('/images?id=notes'));
+  assert.equal(document.querySelector('#process-meeting').disabled, true);
+  run("setTab('summary'); setTab('notes'); changeMeetingImage('notes', 'POST')");
+  assert.equal(calls.length, 2);
+  finish(apiResponse({ error: '辨識失敗' }, 502));
+  await flushUi();
+  assert.match(document.querySelector('#notes-image-1').textContent, /辨識失敗/);
+  assert.equal(document.querySelector('#process-meeting').disabled, false);
+  const retry = run("changeMeetingImage('notes', 'POST')");
+  finish(apiResponse({ image: { id: 'notes', field: 'notes', description: 'Chart text' } }));
+  await retry;
+  assert.equal(document.querySelector('figcaption').textContent.trim(), 'Chart text');
+  assert.equal(run('current.summaryStale'), true);
+  run("setTab('summary')");
+  await insert('summary');
+  assert.ok(calls[4][0].endsWith('/images?id=summary'));
+  assert.equal(document.querySelector('#process-meeting').disabled, false);
+  set({ current: meetingFixture({ id: 'other' }) });
+  finish(apiResponse({ image: { id: 'summary', field: 'summary', description: 'late response' } }));
+  await flushUi();
+  assert.equal(run('current.images'), undefined);
+  await insert('review');
+  assert.equal(calls.length, 5);
+  assert.equal(run('reviewState(current.id).image'), 'data:image/png;base64,abcd');
 });

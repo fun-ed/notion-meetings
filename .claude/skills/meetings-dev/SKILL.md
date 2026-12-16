@@ -35,7 +35,9 @@ description: Develop or debug notion-meetings routes, UI and permissions. Use be
 - 帳號、名錄、模型設定都在 `data/`（不進 git）；真實名單與錄音不能出現在 repo 或截圖裡。
 - 摘要一律保留必備段落與 `- [ ] 事項 — 負責人 [n]` 格式，Agent 提示只能增加段落，否則 Action Items 解析不到。
 - 學習迴圈（D-020）：只學使用者確認過的內容。講者建議只是建議，程式不能自動改名；候選名字只能來自參與者、名錄人員與 Y leader。轉錄流程一律走 `transcribeClean()`，正式處理與 benchmark 共用同一份程式；`data/learned.json` 只能經 `learned.mutate()` 修改。
-- 團隊知識一律載入：`data/learned.json` 的團隊術語進每次轉錄（MAI phraseList）與術語校對；`data/knowledge.json`（D-024，手動編輯、不進 git）的術語也進 phraseList 與校對，別名與常見誤聽進術語校對（D-025）；術語意思、別名、流程筆記進每個 Agent 的摘要 system prompt，標明是背景知識、不是會議內容。處理會議內容、術語或摘要問題前，先讀這兩個檔；它們是內部資料，不能進 repo、測試或截圖。
+- 依 `data-policy.js` 檢查各目的地的外送許可。`transcriptionTerms()` 優先使用會議術語與參與者，只有獲 ASR 核准的共用術語才能加入。摘要與校對另查 LLM 和 Magpie 授權。`data/learned.json` 與 `data/knowledge.json` 是內部資料，不能進 repo、測試或截圖。
+- `scope` 只能由有編輯權限的人單獨 PATCH。驗證逐字稿、複製、摘要、留言連結及恢復完整內容時的段落順序。篩選在轉錄後套用，原音不變。
+- 筆記與摘要插圖會自動送交會議模型，插入前要告知使用者。驗證辨識失敗仍保留圖片、重試不重複新增、私人檢討只在送出問題時傳送。摘要只採用筆記附件的辨識文字。引用驗證依 `meeting-intelligence-reliability`。
 - 改到轉錄、術語、校對或講者建議時，除了 `eval/e2e.py`，若有凍結的 benchmark 會議，也要在管理後台執行一次 benchmark，分數不能下降。比較分數前，先看每次執行的設定指紋（轉錄模型、校對模型、術語雜湊）是否相同。
 - Benchmark 的講者正確率只計實際重疊而且配對正確的時間，配對用匈牙利演算法（`bestAssignment()`），跨 15 分鐘邊界的發言要切開。時間軸要切成互不重疊的時間片，重疊或重複的輸出片段只能算一次。改 `speakerAccuracy()` 時，`server.test.js` 裡的「1 秒覆蓋 10 秒＝10%」「跨視窗」「最佳配對 61.1%」「兩個標籤重疊＝50%、漏 50%」「重複片段不超過 100%」都要通過。
 - 新的評測結果（模型、端點、組合）要加進 `docs/research/2026-10-21-benchmark-standards.md` 的準確度總表；README 的模型搭配表也要跟著更新。
@@ -45,18 +47,11 @@ description: Develop or debug notion-meetings routes, UI and permissions. Use be
 
 使用者要求發版時照順序做。每一步的完成條件都要達到，才能做下一步。
 
-1. **升版與紀錄。** `package.json` 升版：功能用 minor，修正用 patch。`CHANGELOG.md` 新增「## x.y.z（日期，GMT+8）」，寫明新增內容與驗證結果。已經推送的 tag 不要移動，有問題就再升一個 patch。
+1. **升版與紀錄。** 功能升 minor，修正升 patch，同步 `package.json` 與 `package-lock.json` 的根版本。`CHANGELOG.md`、`README.md` 和 GitHub Release notes 預設使用英文，`README.zh-TW.md` 同步更新繁中版。以 `## x.y.z (YYYY-MM-DD, GMT+8)` 記下這版的異動、驗證與尚未完成的驗收。不要移動已推送的 tag。
+   若使用者要求更新依賴，先用 `mise exec -- npm outdated` 與 `gh api` 確認 npm 及 CI 版本，保留既有版本範圍慣例，更新鎖檔後跑 `mise exec -- npm audit`，再測試和建置。
 2. **原始碼測試。** `mise exec -- npm test` 全過。GitHub Actions 的 `ci` 目前只能手動觸發（使用者決定）；需要時執行 `gh workflow run ci.yml`，再用 `gh run list --workflow ci.yml --limit 1` 看結果。
-3. **確認 Bun 是正式版。** 執行 `bun --revision`。版本含 `canary` 時無法交叉編譯，會出現 `Target platform ... is not available for download`。這時改用正式版建置，而且不要改動 mise 的安裝：
-
-   ```bash
-   B=$(mktemp -d) && cd "$B" && v=1.4.3   # 用 oven-sh/bun 最新的正式版
-   curl -fsSLO https://github.com/oven-sh/bun/releases/download/bun-v$v/bun-darwin-aarch64.zip
-   curl -fsSLO https://github.com/oven-sh/bun/releases/download/bun-v$v/SHASUMS256.txt
-   grep " bun-darwin-aarch64.zip$" SHASUMS256.txt | shasum -a 256 -c && unzip -q bun-darwin-aarch64.zip
-   ```
-
-4. **建置。** `mise exec -- bash -c 'PATH="<bun 目錄>:$PATH"; bash scripts/build.sh'`；Bun 本來就是正式版時，直接 `mise exec -- npm run build`。完成條件：`dist/` 有 5 個執行檔與 `SHA256SUMS`，`file dist/*` 的架構和檔名相符。
+3. **確認 Bun 是正式版。** 執行 `mise exec -- bun --revision`。若含 `canary`，用 `gh api repos/oven-sh/bun/releases/tags/bun-v<版本>` 找出 `.github/workflows/ci.yml` 指定的正式版。將符合本機平台的資產下載到暫存目錄，先核對官方 SHA256，再解壓縮。保留本機既有工具設定。
+4. **建置。** 執行 `mise exec -- npm run build`。若採用暫存 Bun，在同一個子 shell 設定 `export PATH="<bun 目錄>:$PATH" MISE_DISABLE_TOOLS=bun`，再用 `mise exec -- bun --revision` 確認版本並建置。以 `file dist/*` 核對五個執行檔的架構，並執行 `(cd dist && shasum -a 256 -c SHA256SUMS)`。
 5. **執行檔測試。** 至少測本機平台的執行檔：
 
    ```bash
@@ -77,7 +72,7 @@ description: Develop or debug notion-meetings routes, UI and permissions. Use be
 9. **GitHub Release。** Release 會公開執行檔，要先得到使用者同意。
 
    ```bash
-   gh release create v<版本> dist/* --title v<版本> --notes-file <CHANGELOG 該版段落>
+   gh release create v<版本> --verify-tag dist/notion-meetings-v<版本>-* dist/SHA256SUMS --title v<版本> --notes-file <CHANGELOG 該版段落>
    ```
 
    不要標成 prerelease，因為側欄的「⬆ 有新版」讀的是 latest release。發佈後下載一個資產，用 `SHA256SUMS` 核對；再用舊版開一次側欄，確認會出現「⬆ 有新版」。
@@ -87,7 +82,7 @@ description: Develop or debug notion-meetings routes, UI and permissions. Use be
 | 時機 | 做法 |
 |---|---|
 | 換金鑰或金鑰外洩 | 到服務商後台撤銷舊金鑰，請使用者照 README 的指令存新金鑰。OpenRouter 每次轉錄都重讀金鑰，不必重啟 |
-| 摘要模型改名或下架 | 「管理後台 › 模型」改 Model ID 並按「測試」；轉錄模型 `microsoft/mai-transcribe-2` 改在 `server.js`。兩者都跑回歸測試並新增決策 |
+| 摘要模型改名或下架 | 「管理後台 › 模型」改 Model ID 並按「測試」；`server.js` 的 `TRANSCRIBE_MODEL` 是 MAI 2.5，`AUDIO_REVIEW_MODEL` 是二次辨識用的 MAI 2。兩者都跑回歸測試並新增決策 |
 | 每季，或出現新的轉錄模型 | 用 `stt-research` 重新評測 |
 | 更新套件 | `mise exec -- npm outdated`，更新後跑單元測試與回歸測試 |
 | 備份 | 複製整個 `data/`（或 `DATA_DIR`） |

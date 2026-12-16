@@ -985,6 +985,44 @@ test('sections append safely under concurrency, enforce permissions and exact pe
   }
 });
 
+test('meeting scope filters whole turns by speaker and local time, remaps comments and restores edits', async () => {
+  const draft = await (await admin(base, json('POST', { title: 'Scope' }))).json();
+  const url = `${base}/${draft.id}`;
+  const m = await (await appendMedia(draft.id, 'test.mp3', 'Audio', Buffer.from('audio'))).json();
+  const id = m.sections[0].id;
+  const change = scope => admin(url, json('PATCH', { scope }));
+  const range = { id, start: 20, end: 800, breaks: [{ start: 60, end: 360 }, { start: 400, end: 700 }] };
+  const scope = { speakers: [0], ranges: [range] };
+  assert.equal((await change({ speakers: [], ranges: [range] })).status, 200, 'can specify times before transcription');
+  const fixture = localMeeting(draft.id);
+  fixture.sections[0].transcribed = true;
+  fixture.status = 'done';
+  fixture.summary = 'excluded content';
+  fixture.segments = [[1, 5], [15, 22], [20, 29], [30, 60], [59, 61], [60, 80], [355, 361], [360, 365], [700, 800], [800, 805]]
+    .map(([start, end], i) => ({ start, end, sectionId: id, speaker: i === 2 ? 0 : 1, text: `turn-${i}` }));
+  fixture.comments = [{ id: 'hidden', seg: 3 }, { id: 'visible', seg: 8 }];
+  saveLocalMeeting(draft.id, fixture);
+  const viewer = client();
+  await viewer(`${api}/auth/login`, json('POST', { username: 'mei', password: 'password2' }));
+  assert.equal((await viewer(url, json('PATCH', { scope }))).status, 403);
+  for (const bad of [{ ...range, end: 10 }, { ...range, id: 'unknown' }, { ...range, breaks: [{ start: 70, end: 90 }, { start: 80, end: 100 }] }]) {
+    assert.equal((await change({ speakers: [], ranges: [bad] })).status, 400);
+  }
+  assert.equal((await change({ speakers: [0, 1], ranges: [] })).status, 400);
+  const filtered = await (await change(scope)).json();
+  assert.deepEqual(filtered.segments.map(s => [s.start, s.part]), [[30, 1], [360, 2], [700, 3]]);
+  assert.deepEqual(filtered.comments.map(c => c.seg), [null, 2]);
+  assert.equal(filtered.summary, '');
+  assert.equal(filtered.excludedCount, 7);
+  assert.doesNotMatch(JSON.stringify(filtered), /turn-2|excluded content/);
+  assert.match(transcriptText(filtered), /Part 2\n\[2\] 06:00/);
+  await admin(url, json('PATCH', { segSpeakers: { 1: 2 } }));
+  const restored = await (await change({ speakers: [], ranges: [] })).json();
+  assert.deepEqual(restored.segments.map(s => s.text), fixture.segments.map(s => s.text));
+  assert.equal(restored.segments[7].speaker, 2);
+  assert.deepEqual(restored.comments.map(c => c.seg), [3, 8]);
+});
+
 test('pending sections transcribe through transcribeClean in order, isolate speakers, remap citations, and reuse cached transcripts', async () => {
   const draft = await (await admin(base, json('POST', { title: 'Multi section', lang: 'en', notes: 'Please summarize Existing A before Pending B.' }))).json();
   const cached = await (await appendMedia(draft.id, 'existing.wav', 'Existing A', Buffer.from('cached audio'))).json();
@@ -1119,6 +1157,30 @@ test('pending sections transcribe through transcribeClean in order, isolate spea
     const replayed = await (await admin(`${runUrl}?id=${history.latest}`)).json();
     assert.equal(replayed.sections.length, 0);
     assert.equal(replayed.transcriptSources.find(s => s.sectionId === pendingId).runId, listed.latest);
+
+    const withImages = localMeeting(draft.id);
+    const imageId = '33333333-3333-4333-8333-333333333333';
+    withImages.images = [{ field: 'summary', description: 'SUMMARY_ONLY' }, { field: 'notes', data: 'NO_OCR' },
+      { field: 'notes', id: imageId, description: 'Synthetic diagram', data: 'PRIVATE_BYTES' }];
+    saveLocalMeeting(draft.id, withImages);
+    const scope = { speakers: [0], ranges: [] };
+    assert.equal((await admin(`${base}/${draft.id}`, json('PATCH', { scope }))).status, 200);
+    for (const settings of [{ instructions: 'Focus on dates' }, {}]) {
+      assert.equal((await admin(summarizeUrl, json('POST', settings))).status, 202);
+      const filtered = await waitMeeting(draft.id, m => m.status === 'done');
+      assert.equal(filtered.instructions, 'Focus on dates');
+      assert.match(capturedPrompt, /額外指示：Focus on dates/);
+      assert.match(capturedPrompt, /<user_notes>\n\[筆記 1\] "Edited while summary was waiting\."/);
+      assert.match(capturedPrompt, /\[圖片 2\] "Synthetic diagram"/);
+      assert.doesNotMatch(capturedPrompt, /SUMMARY_ONLY|PRIVATE_BYTES|NO_OCR/);
+      const run = await (await admin(`${runUrl}?id=${filtered.summaryRunId}`)).json();
+      assert.deepEqual(run.sources['圖片 2'], { imageId, text: 'Synthetic diagram' });
+      assert.doesNotMatch(capturedPrompt, /cached transcript/);
+      assert.match(capturedPrompt, /pending 1 Synthetic Node/);
+      assert.equal(transcribeCalls, 1);
+    }
+    assert.equal((await admin(`${base}/${draft.id}/images?id=${imageId}`, { method: 'DELETE' })).status, 200);
+    assert.equal(localMeeting(draft.id).summaryStale, true);
   } finally {
     releaseSummary?.();
     globalThis.fetch = originalFetch;
@@ -1518,6 +1580,7 @@ test('private review prompts and per-user meeting threads stay isolated and grou
         assert.equal((await admin(images, json('POST', { field: 'notes', image }))).status, 400);
       }
       assert.equal((await admin(images, json('POST', { field: 'notes', image: 'A'.repeat(960000) }))).status, 413);
+      saveLocalMeeting(target.id, { ...localMeeting(target.id), summary: 'Existing summary', summaryStale: false });
       const added = [];
       for (const [field, input] of [['summary', data.slice(0, -1)], ['notes', imageURL]]) {
         const response = await admin(images, json('POST', { field, image: input }));
@@ -1529,6 +1592,7 @@ test('private review prompts and per-user meeting threads stay isolated and grou
         const result = await admin(recognize, { method: 'POST' });
         assert.equal(result.status, 200);
         assert.deepEqual(requests.at(-1).messages[1].content[1], { type: 'image_url', image_url: { url: imageURL } });
+        assert.equal(localMeeting(target.id).summaryStale, field === 'notes');
         added.push((await result.json()).image);
         assert.match(added.at(-1).description, /^PRIVATE_REVIEW_ANSWER_/);
       }

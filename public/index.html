@@ -88,6 +88,8 @@
   .prop > div:hover, .prop > div:focus-within { background:var(--hover); }
   .prop .muted { display:inline-block; }
   .prop textarea { width:100%; border:0; background:transparent; resize:vertical; outline:none; padding:0; font-size:14px; min-height:22px; }
+  .prop textarea.glossary { display:block; margin-bottom:6px; min-height:5.5em; padding:10px 12px; line-height:1.5; background:var(--bg); border:1px solid var(--line); border-radius:8px; box-shadow:0 2px 5px #0001; }
+  .prop textarea.glossary:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--active-ring); }
   .prop select { border:0; background:transparent; padding:0; }
   .prop input:not([type=checkbox]) { border:0; background:transparent; outline:none; padding:0; width:100%; font-size:14px; }
   .prop .tag-add { width:min(260px, 100%); display:inline-block; }
@@ -223,6 +225,9 @@
 
   .player button { font-size:13px; padding:1px 8px; }
   .player .rate.on { background:var(--fg); border-color:var(--fg); color:var(--bg); }
+  .meeting-image.hl, .note-source { background:var(--hl); border-radius:6px; padding:10px; }
+  .summary .cite { display:inline-block; margin-inline:2px; padding:1px 4px; border-radius:4px; background:var(--active-bg); vertical-align:baseline; font-size:12px; }
+  .summary .cite:hover, .summary .cite:focus-visible { text-decoration:underline; }
   .seg.hl { background:var(--hl); }
   .seg.filler { display:none; }
   .seg time { color:var(--accent); cursor:pointer; font-variant-numeric:tabular-nums; }
@@ -259,6 +264,12 @@
   .media-section { padding:20px 0; margin:12px 0; border-bottom:1px solid var(--line); }
   .section-row + .section-row { margin-top:12px; font-size:13px; }
   .section-row input { flex:1; min-width:100px; border:1px solid var(--line); border-radius:4px; padding:3px 6px; }
+  .scope { margin:12px 0; font-size:14px; }
+  .scope summary { cursor:pointer; font-weight:600; }
+  .scope fieldset { min-width:0; margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:8px; }
+  .scope legend { overflow-wrap:anywhere; }
+  .scope input { min-width:0; width:8em; font-variant-numeric:tabular-nums; }
+  .scope input[type=checkbox] { width:auto; }
   .section-row a { overflow-wrap:anywhere; min-width:0; }
   .section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:20px 0 8px; font-size:17px; border-bottom:1px solid var(--line); }
   .section-heading span { min-width:0; overflow-wrap:anywhere; }
@@ -370,6 +381,7 @@
     <label>選擇圖片<input type="file" accept="image/png,image/jpeg,image/webp" id="image-file" onchange="$('#image-base64').value = ''"></label>
     <label>或貼上 Base64<textarea id="image-base64" rows="3" oninput="$('#image-file').value = ''; clipboardImage = null"></textarea></label>
     <span class="muted">支援 PNG、JPEG、WebP，每張最多 700 KB。也可以直接貼上剪貼簿中的圖片。</span>
+    <span id="image-auto-notice" class="muted">插入後會自動將圖片送到目前的會議模型辨識，可能產生費用。</span>
     <span id="image-dialog-status" role="status" class="muted"></span>
     <div class="row"><button type="button" onclick="$('#image-dialog').close()">取消</button><button class="primary" type="submit">插入</button></div>
   </form>
@@ -448,6 +460,7 @@ let reviewStates = new Map(), reviewPromptsCache = null, reviewPromptsUserId = n
 function resetReviewData(accountId = null) {
   reviewEpoch++;
   reviewStates.clear();
+  instructionDrafts.clear();
   reviewPromptsCache = reviewPromptsUserId = reviewPromptRequest = null;
   reviewAccountId = accountId;
   if ($('#image-dialog').open) $('#image-dialog').close();
@@ -1117,12 +1130,14 @@ function markdown(text, inline = false, allowImages = true) {
 const IMAGE_FORMATS = ['image/png', 'image/jpeg', 'image/webp'];
 const IMAGE_MAX_BYTES = 700 * 1024;
 let imageTarget, clipboardImage;
+const pendingImages = new Set();
 
 function openImageDialog(field) {
   const dialog = $('#image-dialog');
   imageTarget = { field, id: current.id, userId: me.id, epoch: reviewEpoch };
   clipboardImage = null;
   dialog.querySelector('form').reset();
+  $('#image-auto-notice').hidden = field === 'review';
   $('#image-dialog-status').textContent = '';
   dialog.showModal();
 }
@@ -1167,6 +1182,7 @@ async function submitMeetingImage(event) {
   const button = form.querySelector('[type=submit]'), cancel = form.querySelector('[type=button]'), status = $('#image-dialog-status');
   if (button.disabled) return;
   const target = imageTarget, { field, id, userId, epoch } = target;
+  let savedImage;
   button.disabled = cancel.disabled = true;
   status.textContent = '正在讀取圖片…';
   try {
@@ -1179,9 +1195,11 @@ async function submitMeetingImage(event) {
       const { image } = await api(`/api/meetings/${id}/images`, json('POST', { field, image: source }));
       if (!sameReviewSession(userId, epoch) || current?.id !== id) return dialog.close();
       current.images = [...(current.images ?? []).filter(item => item.id !== image.id), image];
+      savedImage = image;
     }
     dialog.close();
-    render(current);
+    if (savedImage) changeMeetingImage(savedImage.id, 'POST');
+    else render(current);
     document.getElementById(`insert-image-${field}`)?.focus();
   } catch (error) {
     status.textContent = error.message;
@@ -1196,34 +1214,42 @@ const insertImageButton = (field, label = '插入圖片', disabled = false) =>
   `<button id="insert-image-${field}" onclick="openImageDialog('${field}')" ${disabled ? 'disabled' : ''}>${label}</button>`;
 
 function meetingImages(m, field, canEdit) {
-  return (m.images ?? []).filter(image => image.field === field).map(image => `<figure class="meeting-image markdown">
+  return (m.images ?? []).filter(image => image.field === field).map((image, i) => `<figure class="meeting-image markdown" id="${field}-image-${i + 1}">
+    ${field === 'notes' && !pendingImages.has(image.id) ? `<div class="muted">圖片 ${i + 1} · ${image.description?.trim() ? '產生摘要時會參考辨識文字' : '尚未辨識，摘要不會採用這張圖片'}</div>` : ''}
     ${attachedImage(image)}
     ${image.description ? `<figcaption>${markdown(image.description, false, false)}</figcaption>` : ''}
-    ${canEdit ? `<div class="row"><button data-image="${esc(image.id)}" onclick="changeMeetingImage(this, 'POST')">${image.description ? '重新辨識' : '辨識圖片'}</button>
-      <button data-image="${esc(image.id)}" onclick="changeMeetingImage(this, 'DELETE')">移除圖片</button>
-      <span class="muted" role="status"></span></div>` : ''}</figure>`).join('');
+    ${canEdit ? `<div class="row">
+      <button data-image="${esc(image.id)}" onclick="changeMeetingImage(this.dataset.image, 'POST')" ${pendingImages.has(image.id) ? 'disabled' : ''}>${image.description ? '重新辨識' : '辨識圖片'}</button>
+      <button data-image="${esc(image.id)}" onclick="changeMeetingImage(this.dataset.image, 'DELETE')" ${pendingImages.has(image.id) ? 'disabled' : ''}>移除圖片</button>
+      <span class="muted" role="status">${pendingImages.has(image.id) ? '正在處理圖片…' : ''}</span></div>` : ''}</figure>`).join('');
 }
 
-async function changeMeetingImage(button, method) {
-  const { id } = current, userId = me.id, epoch = reviewEpoch, imageId = button.dataset.image;
+async function changeMeetingImage(imageId, method) {
+  const { id } = current, userId = me.id, epoch = reviewEpoch;
+  if (pendingImages.has(imageId)) return;
   if (method === 'DELETE' && !confirm('移除這張圖片和辨識結果？')) return;
-  const status = button.parentElement.querySelector('[role=status]');
-  button.disabled = true;
-  status.textContent = method === 'POST' ? '正在以會議模型辨識…' : '正在移除圖片…';
+  pendingImages.add(imageId);
+  render(current);
+  let failure;
   try {
     const { image } = await api(`/api/meetings/${id}/images?id=${encodeURIComponent(imageId)}`, { method });
     if (!sameReviewSession(userId, epoch) || current?.id !== id) return;
+    const previous = current.images?.find(item => item.id === imageId);
+    if (current.summary && previous?.field === 'notes' && (!image || image.description !== previous.description)) current.summaryStale = true;
     current.images = (current.images ?? []).flatMap(item => item.id !== imageId ? [item] : image ? [image] : []);
-    if (button.isConnected) {
-      render(current);
-      (document.querySelector(`button[data-image="${CSS.escape(imageId)}"]`) ?? document.getElementById(`insert-image-${tab}`))?.focus();
-    } else if (['summary', 'notes'].includes(tab)) render(current);
   } catch (error) {
+    failure = error.message;
+  } finally {
+    pendingImages.delete(imageId);
     if (sameReviewSession(userId, epoch) && current?.id === id) {
-      if (status.isConnected) status.textContent = error.message;
-      else alert(error.message);
+      render(current);
+      if (failure) {
+        const status = document.querySelector(`button[data-image="${CSS.escape(imageId)}"]`)?.parentElement.querySelector('[role=status]');
+        if (status) status.textContent = failure;
+        else alert(failure);
+      }
     }
-  } finally { button.disabled = false; }
+  }
 }
 
 let diagramRequest;
@@ -1327,6 +1353,7 @@ async function copyDiagramMarkdown(button) {
 }
 
 const pendingNotes = new Map();
+const instructionDrafts = new Map();
 let notesTimer, notesWrites = Promise.resolve();
 function editNotes(value) {
   current.notes = value;
@@ -1412,6 +1439,68 @@ async function upload(blob, filename) {
 }
 
 function uploadFile() { uploadFiles(Array.from($('#file').files)); }
+
+function scopeTime(value, fallback) {
+  const text = value.trim();
+  if (!text && fallback !== undefined) return fallback;
+  if (!/^(?:\d+:[0-5]\d:|\d+:)[0-5]\d$/.test(text)) throw Error('時間請填分:秒或時:分:秒，例如 00:20');
+  return text.split(':').reduce((total, n) => total * 60 + Number(n), 0);
+}
+
+function breakRow(pause) {
+  return `<div class="section-row pause-row">
+    <label>休息 <input name="pause" placeholder="30:00" value="${pause ? fmt(pause.start) : ''}"></label>
+    ${[5, 10, 15].map(n => `<button type="button" onclick="resumeAfter(this, ${n})">${n} 分鐘</button>`).join('')}
+    <label>續會 <input name="resume" placeholder="40:00" value="${pause ? fmt(pause.end) : ''}"></label>
+    <button type="button" class="ghost" onclick="this.parentElement.remove()">移除休息</button></div>`;
+}
+
+function resumeAfter(button, minutes) {
+  const row = button.parentElement;
+  try { row.querySelector('[name=resume]').value = fmt(scopeTime(row.querySelector('[name=pause]').value) + minutes * 60); }
+  catch (e) { alert(e.message); }
+}
+
+function scopeEditor(m, speakerIds) {
+  const ids = [...new Set([...speakerIds, ...(m.excludedSpeakers ?? []), ...(m.scope?.speakers ?? [])])].sort((a, b) => a - b);
+  return `<details class="scope"><summary>會議範圍${m.scope ? ` · 已套用，略過 ${m.excludedCount ?? 0} 段` : ' · 排除講者或時段'}</summary>
+    <form onsubmit="event.preventDefault(); saveScope(this)">
+      <p class="muted">依各檔原始時間填寫分:秒或時:分:秒，留空表示從頭或到結尾。跨過邊界的發言會整段略過。原音與完整轉錄會保留。</p>
+      ${ids.length ? `<div class="section-row">排除講者 ${ids.map(n => `<label><input type="checkbox" name="speaker" value="${n}" ${m.scope?.speakers.includes(n) ? 'checked' : ''}> ${esc(spk(m, n))}</label>`).join('')}</div>` : '<p class="muted">轉錄完成後可勾選排除講者。</p>'}
+      ${m.sections.map(section => {
+        const range = m.scope?.ranges.find(r => r.id === section.id);
+        return `<fieldset data-section="${esc(section.id)}"><legend>${esc(section.title)}</legend>
+          <div class="section-row"><label>開始 <input name="start" placeholder="00:00" value="${range?.start ? fmt(range.start) : ''}"></label>
+          <label>結束 <input name="end" placeholder="到結尾" value="${range?.end ? fmt(range.end) : ''}"></label>
+          <button type="button" onclick="this.closest('fieldset').insertAdjacentHTML('beforeend', breakRow())">新增休息</button></div>
+          ${(range?.breaks ?? []).map(breakRow).join('')}</fieldset>`;
+      }).join('')}
+      <p class="muted">變更後會收起原摘要與待辦，請再按「產生摘要」。</p>
+      <div class="section-row"><button class="primary" type="submit">套用範圍</button>
+      ${m.scope ? '<button type="button" onclick="saveScope(this.form, true)">恢復完整逐字稿</button>' : ''}
+      <span class="err" role="alert"></span></div>
+    </form></details>`;
+}
+
+async function saveScope(form, reset = false) {
+  const id = current.id;
+  try {
+    const speakers = reset ? [] : [...form.querySelectorAll('[name=speaker]:checked')].map(el => Number(el.value));
+    const ranges = reset ? [] : [...form.querySelectorAll('fieldset')].map(row => ({
+      id: row.dataset.section, start: scopeTime(row.querySelector('[name=start]').value, 0), end: scopeTime(row.querySelector('[name=end]').value, null),
+      breaks: [...row.querySelectorAll('.pause-row')].map(p => ({ start: scopeTime(p.querySelector('[name=pause]').value), end: scopeTime(p.querySelector('[name=resume]').value) })),
+    }));
+    form.querySelectorAll('button').forEach(b => b.disabled = true);
+    await patch({ scope: { speakers, ranges } });
+    if (current?.id === id) {
+      if (!Object.hasOwn(current, 'scope')) throw Error('請重新啟動本機伺服器後再套用範圍');
+      activeSeg = 0; render(current);
+    }
+  } catch (e) {
+    form.querySelector('.err').textContent = e.message;
+    form.querySelectorAll('button').forEach(b => b.disabled = false);
+  }
+}
 
 async function changeSection(id, title, delta = 0) {
   const sections = current.sections.map(s => ({ id: s.id, title: s.id === id && title !== null ? title : s.title }));
@@ -1503,13 +1592,36 @@ async function startCaptions() {
 }
 
 // ---- 會議頁 ----
-const cites = line => line.replace(/\[(\d+(?:\s*[,，、-]\s*\d+)*)\]/g, (_, ns) => ns.split(/[,，、]/).map(label => {
+const cites = (line, prefix = '') => line.replace(/\[(\d+(?:\s*[,，、-]\s*\d+)*)\]/g, (_, ns) => ns.split(/[,，、]/).map(label => {
   const n = Number(label.trim().split('-')[0]);
-  return `<a class="cite" href="#seg-${n}" onclick="return seek(${n})">[${label.trim()}]</a>`;
+  return `<a class="cite" href="#seg-${n}" onclick="return seek(${n})">[${prefix}${label.trim()}]</a>`;
 }).join(''));
 
 const todo = (m, a, i, html, extra = '') => `<label class="todo ${a?.done ? 'done' : ''}"><input type="checkbox" ${a?.done ? 'checked' : ''} ${a ? '' : 'disabled'}
   onchange="setDone('${m.id}', ${i}, this.checked)"><span>${html}</span>${extra}</label>`;
+
+function showNoteSource(kind, n) {
+  if (current.summaryStale || pendingNotes.has(current.id)) return false;
+  if (kind === '筆記') notesPreview = false;
+  setTab('notes');
+  let target = document.getElementById(`notes-image-${n}`);
+  if (kind === '筆記') {
+    const lines = current.notes.split(/\r?\n/);
+    target = $('#notes');
+    if (target) {
+      const start = lines.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0);
+      target.setSelectionRange(start, start + lines[n - 1].length);
+      target.focus();
+    } else {
+      target = document.createElement('div');
+      target.className = 'note-source';
+      target.textContent = `筆記 ${n}　${lines[n - 1]}`;
+      $('.notes-tools').after(target);
+    }
+  } else target?.classList.add('hl');
+  target?.scrollIntoView({ block: 'center' });
+  return false;
+}
 
 function renderSummary(m) {
   const box = document.createElement('div');
@@ -1532,7 +1644,7 @@ function renderSummary(m) {
   box.querySelectorAll('input[type=checkbox]').forEach(input => {
     const li = input.closest('li').cloneNode(true);
     li.querySelectorAll('ul, ol, input').forEach(el => el.remove());
-    const body = (li.querySelector('p') ?? li).textContent.trim().split('\n')[0].replace(/\s*\[\d+(?:\s*[,，、-]\s*\d+)*\]/g, '').replace(/\s+/g, ' ').trim();
+    const body = (li.querySelector('p') ?? li).textContent.trim().split('\n')[0].replace(/\s*\[(?:筆記\s*|圖片\s*)?\d+(?:\s*[,，、-]\s*\d+)*\]/g, '').replace(/\s+/g, ' ').trim();
     const [, text, owner] = /^(.*?)(?:\s*[—–]+\s+(.*))?$/.exec(body);
     const i = actions.findIndex((a, i) => !used.has(i) && a.text === text && a.owner === (owner?.trim() || '未指定'));
     if (i < 0) return;
@@ -1547,12 +1659,17 @@ function renderSummary(m) {
     input.replaceWith(label);
     label.append(input, content);
   });
+  const notes = (m.notes ?? '').split(/\r?\n/), images = (m.images ?? []).filter(image => image.field === 'notes');
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), nodes = [];
   while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, code, pre')) nodes.push(walker.currentNode);
   for (const node of nodes) {
-    if (!/\[\d+(?:\s*[,，、-]\s*\d+)*\]/.test(node.textContent)) continue;
+    if (!/\[(?:筆記\s*|圖片\s*)?\d/.test(node.textContent)) continue;
     const replacement = document.createElement('template');
-    replacement.innerHTML = cites(esc(node.textContent));
+    replacement.innerHTML = cites(esc(node.textContent), '逐字稿 ').replace(/\[(筆記|圖片)\s*(\d+)\]/g, (label, kind, digits) => {
+      const n = Number(digits), text = kind === '筆記' ? notes[n - 1] : images[n - 1]?.description;
+      if (m.summaryStale || !text?.trim() || pendingNotes.has(m.id)) return label;
+      return `<a class="cite" href="#${esc(m.id)}:notes" onclick="return showNoteSource('${kind}', ${n})">[${kind} ${n}]</a>`;
+    });
     node.replaceWith(replacement.content);
   }
   return box.innerHTML;
@@ -2022,7 +2139,8 @@ function transcriptCopy(m, sectionId = null) {
     const lines = m.segments.flatMap((s, i) => {
       if ((s.sectionId ?? 'legacy') !== section.id) return [];
       const text = showRaw ? s.raw ?? s.text : tidyView ? tidy(s.text) : s.text;
-      return text.trim() ? [`[${i + 1}] ${fmt(s.start)} ${spk(m, s.speaker)}：${text}`] : [];
+      const part = s.part && (s.sectionId !== m.segments[i - 1]?.sectionId || s.part !== m.segments[i - 1]?.part) ? `Part ${s.part}\n` : '';
+      return text.trim() ? [`${part}[${i + 1}] ${fmt(s.start)} ${spk(m, s.speaker)}：${text}`] : [];
     });
     return lines.length ? [`Section ${index + 1}：${section.title}\n${lines.join('\n')}`] : [];
   }).join('\n\n');
@@ -2123,7 +2241,9 @@ function render(m) {
   const speakerIds = [...new Set(m.segments.map(s => s.speaker))].sort((a, b) => a - b);
   const canEdit = rank(m.perm) >= rank('edit');
   const action = processingAction(m);
+  const recognizingNotes = m.images?.some(image => image.field === 'notes' && pendingImages.has(image.id));
   const pendingCount = m.sections.filter(s => !s.transcribed).length;
+  const instructions = instructionDrafts.get(m.id) ?? m.instructions;
   const staleNote = m.summaryStale && !busy ? '<p class="notice">會議內容已變更，摘要與待辦事項尚未更新。</p>' : '';
   const reviewState = m.audioVerification?.status;
   const reviewTargets = m.summaryStale ? [] : (m.audioVerification?.targets ?? []).filter(t => t.status !== 'agreement');
@@ -2170,7 +2290,7 @@ function render(m) {
       ${m.segments.map((s, i) => { const text = showRaw ? s.raw ?? s.text : tidyView ? tidy(s.text) : s.text;
         const boundary = i === 0 || s.sectionId !== m.segments[i - 1].sectionId;
         const sectionId = s.sectionId ?? 'legacy', sectionIndex = m.sections.findIndex(section => section.id === sectionId);
-        return `${boundary ? `<h3 class="section-heading"><span>${esc(m.sections[sectionIndex]?.title ?? m.originalName)}</span><button data-keep aria-label="複製 Section ${sectionIndex + 1} 逐字稿" onclick="copyContent('transcript', '${sectionId}')">複製這段</button></h3>` : ''}<div class="seg${text ? '' : ' filler'}" id="seg-${i + 1}"><time onclick="seek(${i + 1})">${fmt(s.start)}</time>
+        return `${boundary ? `<h3 class="section-heading"><span>${esc(m.sections[sectionIndex]?.title ?? m.originalName)}</span><button data-keep aria-label="複製 Section ${sectionIndex + 1} 逐字稿" onclick="copyContent('transcript', '${sectionId}')">複製這段</button></h3>` : ''}${s.part && (boundary || s.part !== m.segments[i - 1].part) ? `<h4>Part ${s.part}</h4>` : ''}<div class="seg${text ? '' : ' filler'}" id="seg-${i + 1}"><time onclick="seek(${i + 1})">${fmt(s.start)}</time>
         <b style="color:${COLORS[s.speaker % COLORS.length]}" ${canEdit ? `class="pick" title="點一下改講者；選取中再點另一段可選範圍" onclick="pickSpeaker(${i}, event)"` : ''}>${esc(spk(m, s.speaker))}</b><span>${esc(text).replaceAll('【?】', '<mark title="辨識不確定，請對照錄音">【?】</mark>')}</span></div>`; }).join('')}`,
   };
   page(`<div class="crumb"><a href="#">會議紀錄</a> / ${esc(m.title)}<span id="save-status" class="muted save-status" role="status">${esc(saveState)}</span></div>
@@ -2194,7 +2314,7 @@ function render(m) {
         + `<input class="tag-add" list="dl-people" aria-label="新增參與者" placeholder="＋ 新增參與者，Enter 加入，逗號分隔多個" onchange="setParticipants([...current.participants, ...canonList(this.value, directory.people.map(p => p.name))])" onkeydown="if (event.key === 'Backspace' && !this.value && current.participants.length) setParticipants(current.participants.slice(0, -1))">`)}
       ${prop('🏢', '團隊', [...m.teams.map(teamLink), ...uniq(m.people.map(p => p.leader)).map(leaderLink)].join('') || '<span class="muted">講者改成名錄裡的名字後會自動帶出</span>')}
       ${prop('🌐', '轉錄語言', `<select id="lang" aria-label="轉錄語言" onchange="patch({ lang: this.value }).catch(e => alert(e.message))" ${busy || uploading ? 'disabled' : ''}>${LANGS.map(([v, t]) => `<option value="${v}" ${m.lang === v ? 'selected' : ''}>${t}</option>`).join('')}</select>` + (m.language ? ` <span class="muted">偵測為 ${esc(m.language)}</span>` : ''))}
-      ${prop('📖', '術語', `<textarea rows="1" aria-label="術語" placeholder="空白" onchange="patch({ glossary: this.value })">${esc(m.glossary)}</textarea>`
+      ${prop('📖', '術語', `<textarea class="glossary" rows="3" aria-label="術語" placeholder="空白" onchange="patch({ glossary: this.value })">${esc(m.glossary)}</textarea>`
         + '<span class="muted">轉錄時自動合併獲 ASR 外送核准的共用術語，去重後最多 200 個，以這場會議的術語優先。</span>')}
       ${prop('📎', '媒體', m.sections.length ? `${m.sections.length} 個檔案` : '<span class="muted">尚未加入，可先寫筆記</span>')}
       ${(m.usage ?? []).length ? prop('📊', 'AI 用量', `${usageLine(totalOf(m.usage))}<details><summary class="muted">每次呼叫明細</summary>${usageRows([...m.usage].reverse())}</details>`) : ''}
@@ -2205,14 +2325,14 @@ function render(m) {
     </div>
     <div class="ai-block">
       <div class="ai-head">🎙️ 錄音與筆記<span class="muted">${day(m.createdAt)}</span><span class="spacer"></span>
-        ${canEdit && action?.retranscribe ? `<button class="ghost" onclick="resummarize(true)" ${busy || uploading || rec?.state === 'recording' ? 'disabled' : ''} title="已轉錄的部分也會重跑，並套用目前的術語">全部重新轉錄</button>` : ''}</div>
+        ${canEdit && action?.retranscribe ? `<button class="ghost" onclick="resummarize(true)" ${recognizingNotes || busy || uploading || rec?.state === 'recording' ? 'disabled' : ''} title="已轉錄的部分也會重跑，並套用目前的術語">全部重新轉錄</button>` : ''}</div>
 
       <div class="ai-start">
         ${canEdit ? `<button id="recBtn" class="${rec?.state === 'recording' ? 'rec' : m.sections.length ? '' : 'primary'}" onclick="toggleRec()" ${busy || uploading || !window.MediaRecorder ? 'disabled' : ''}>${rec?.state === 'recording' ? '■ 停止錄音' : '開始錄音'}</button>
         <span id="recTime" class="muted"></span><span class="spacer"></span>
         <button onclick="$('#file').click()" ${busy || uploading || rec?.state === 'recording' ? 'disabled' : ''}>上傳音訊或影片</button>
         <input type="file" id="file" hidden multiple accept="audio/*,video/*,.mp4,.m4a,.mp3,.wav,.webm,.mov,.aac,.ogg,.flac" onchange="uploadFile()">
-        ${action ? `<button id="process-meeting" class="${action.primary ? 'primary' : ''}" onclick="resummarize()" ${busy || uploading || rec?.state === 'recording' ? 'disabled' : ''}>${action.label}</button>` : ''}` : ''}
+        ${action ? `<button id="process-meeting" class="${action.primary ? 'primary' : ''}" onclick="resummarize()" ${recognizingNotes || busy || uploading || rec?.state === 'recording' ? 'disabled' : ''}>${recognizingNotes ? '筆記圖片辨識中…' : action.label}</button>` : ''}` : ''}
       </div>
       ${canEdit ? `<label class="muted"><input type="checkbox" id="capOn" ${localStorage.getItem('captions') === '1' ? 'checked' : ''} onchange="localStorage.setItem('captions', this.checked ? '1' : '0')"> 即時字幕預覽（只用瀏覽器本機辨識）</label>
       <div id="live" aria-live="polite" ${rec?.state === 'recording' ? '' : 'hidden'}></div>` : ''}
@@ -2228,6 +2348,7 @@ function render(m) {
         ${s.transcribed ? `<div class="section-row" data-keep>${sectionReviewRow(m, s)}</div>` : ''}
       </section>`).join('')}</div>
       ${m.sections.length ? `<div class="current-section" aria-live="polite">目前選取：第 ${m.sections.findIndex(s => s.id === selectedSection) + 1} 部分 · ${esc(m.sections.find(s => s.id === selectedSection)?.title ?? '')}</div>` : ''}
+      ${m.sections.length && canEdit && !busy && !uploading && m.status !== 'recovery_required' ? scopeEditor(m, speakerIds) : ''}
       <div id="audioSlot"></div>
       <div id="player-status" class="err" role="status"></div>
       <div class="player" ${m.sections.length ? '' : 'hidden'}>
@@ -2247,8 +2368,10 @@ function render(m) {
         ${m.summary?.trim() ? '<button data-keep onclick="createMeetingDiagram(this)">產生會議圖</button>' : ''}
         ${canEdit ? insertImageButton('summary') : ''}
         ${m.summaryBy ? `<details><summary class="muted">產生資訊</summary><span class="muted">${esc(m.summaryBy.agent)} · ${esc(m.summaryBy.model)} · ${esc(m.summaryBy.effort)}</span></details>` : ''}
-        <details ${m.instructions ? 'open' : ''}><summary class="muted">自訂指示</summary>
-          <textarea id="instr" placeholder="例如：列出所有提到的數字與截止日">${esc(m.instructions)}</textarea></details>
+        <details ${instructions || instructionDrafts.has(m.id) ? 'open' : ''}><summary class="muted">自訂指示</summary>
+          <textarea id="instr" rows="4" aria-label="自訂指示" placeholder="例如：列出所有提到的數字與截止日" ${busy || m.status === 'recovery_required' ? 'disabled' : ''}
+            oninput="instructionDrafts.set(current.id, this.value)">${esc(instructions)}</textarea>
+          <span class="muted">產生摘要時儲存並沿用。要排除講者或時段，請設定「會議範圍」。</span></details>
       </div>` : ''}
       <div id="meeting-panel" role="tabpanel" aria-labelledby="meeting-tab-${tab}">${bodies[tab]}</div>
     </div>
@@ -2349,7 +2472,7 @@ async function patch(body) {
   try { m = await api(`/api/meetings/${id}`, json('PATCH', body)); }
   catch (e) { status(`儲存失敗：${e.message}`); throw e; }
   status(`已儲存 ${new Date().toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hour12: false })}`);
-  const affectsReview = ['notes', 'summary', 'actions', 'tags', 'glossary', 'sections', 'segments'].some(key => Object.hasOwn(body, key));
+  const affectsReview = ['notes', 'summary', 'actions', 'tags', 'glossary', 'sections', 'segments', 'scope'].some(key => Object.hasOwn(body, key));
   if (affectsReview) invalidateReview(id);
   if (current?.id === id) current = { ...m, notes: pendingNotes.get(id) ?? m.notes };
   if (affectsReview && current?.id === id && tab === 'review' && !reviewStates.get(id)?.asking) render(current);
@@ -2424,7 +2547,7 @@ function showPick() {
     if (target === 'new' || target.startsWith('n:')) {
       const name = target === 'new' ? nameInput.value : target.slice(2);
       if (!name?.trim()) return nameInput.focus();
-      target = Math.max(...ids) + 1;
+      target = Math.max(...ids, ...(m.excludedSpeakers ?? [])) + 1;
       speakers = { ...m.speakers, [target]: canon(name, directory.people.map(p => p.name)) };
     }
     await patch({ segSpeakers: Object.fromEntries(Array.from({ length: hi - lo + 1 }, (_, k) => [lo + k, +target])), ...(speakers && { speakers }) });
@@ -2508,15 +2631,19 @@ async function resummarize(retranscribe = false) {
     if (!confirm(`${message}\n\n確定要繼續處理嗎？`)) return;
     retranscribe = false;
   }
+  const id = current.id;
+  const instructions = recovery ? current.instructions : $('#instr')?.value ?? instructionDrafts.get(id) ?? current.instructions;
   try {
     await saveNotes();
-    await api(`/api/meetings/${current.id}/summarize`, {
+    if (current?.id !== id) return;
+    await api(`/api/meetings/${id}/summarize`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify({ template: $('#tpl')?.value ?? current.template, outputLang: $('#outLang')?.value ?? current.outputLang, agentId: current.agentId,
-        instructions: $('#instr')?.value ?? current.instructions, retranscribe, ...(recovery && { confirmRecovery: true }) }),
+        instructions, retranscribe, ...(recovery && { confirmRecovery: true }) }),
     });
-  } catch (e) { alert(e.message); }
-  openMeeting(current.id);
+    if (!recovery && instructionDrafts.get(id) === instructions) instructionDrafts.delete(id);
+  } catch (e) { alert(e.message); return; }
+  if (current?.id === id) await openMeeting(id);
 }
 
 // ---- 搜尋 ----

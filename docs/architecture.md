@@ -107,7 +107,7 @@ PORT=3933 DATA_DIR="$(mktemp -d)" VIDEO_REQUIREMENTS=1 FACTORY_TRIAL=1 mise exec
 
 ## 會議圖片
 
-摘要與筆記可選檔、貼上剪貼簿圖片或貼上 Base64（含 data URL）。兩個頁籤各可保存四張 PNG、JPEG 或 WebP，每張上限 700 KB。圖片與辨識結果跟隨會議分享，新增、移除及辨識均需 edit 權限。重新產生摘要會保留附件。使用者按「辨識圖片」後，`llm()` 依目前會議模型的供應商送出對應的圖片內容區塊，辨識結果存回原附件。
+摘要與筆記可選檔、貼上剪貼簿圖片或貼上 Base64（含 data URL）。兩個頁籤各可保存四張 PNG、JPEG 或 WebP，每張上限 700 KB。圖片與辨識結果跟隨會議分享，新增、移除及辨識均需 edit 權限。重新產生摘要會保留附件。介面在插入圖片後自動辨識，失敗時保留圖片並可手動重試。`llm()` 依目前會議模型的供應商送出對應的圖片內容區塊，辨識結果存回原附件。
 
 會議檢討每次可附一張圖片，圖片只隨該次提問送出，並保存在本人問答回合的 `image` 欄位。沒有文字問題時可直接辨識。其他使用者無法從共享會議或私人問答 API 讀取該附件。私人對話的圖片 Base64 合計上限為 4,000,000 字元。
 
@@ -169,14 +169,15 @@ summarizing：summarize() 與 suggestSpeakers() 同時執行；建議失敗不�
 | `status`, `error` | 處理狀態與錯誤訊息 |
 | `language` | MAI 偵測到的語言 |
 | `segments[]` | `{start, end, speaker, text, raw, sectionId}`；時間相對各 section；`text` 是轉換與校對後版本，`raw` 是 MAI 原始輸出 |
+| `scope`, `excluded[]` | 由 edit 權限單獨 PATCH `scope: {speakers: [0], ranges: [{id, start: 20, end: null, breaks: [{start: 600, end: 900}]}]}`。時間為各檔秒數，`end: null` 代表到結尾。排除指定講者與跨界發言，`segments` 只保留範圍內的發言，有休息時以 `part` 分段。`excluded` 僅存本機，兩個陣列傳空即可恢復完整逐字稿。原音及處理歷程保留，變更後須重新產生摘要。 |
 | `speakers` | `{ "0": "Amy" }`，講者改名對照；由 `cleanSpeakers()` 驗證 |
 | `participants` | 手動加入的參與者（可能沒發言）；參與者＝逐字稿講者＋這份名單 |
 | `summaryStale` | 已有摘要時改了筆記、講者、參與者或 section，標為 `true` 並提示重新產生；產生期間又改筆記時保留提示 |
 | `speakerHints` | `[{speaker, name, evidence: [行號], reason}]`，講者名字建議（D-020），按「套用」才改名 |
 | `benchmarkAt` | 凍結為 benchmark 的時間；參考答案在同一資料夾的 `reference.json` |
 | `notes` | 使用者手寫 Markdown 筆記，可在沒有媒體的草稿中儲存；摘要時一起參考 |
-| `summary`, `template`, `instructions`, `outputLang` | 摘要內容與產生設定；`template` 也是介面上的「類型」 |
-| `images[]` | 共享 Base64 圖片 `{id, field: summary｜notes, mime, data, description?}`。辨識結果存在 `description`，和 AI 摘要分開保存 |
+| `summary`, `template`, `instructions`, `outputLang` | 摘要內容與產生設定。省略 `instructions` 時沿用上次送出的自訂指示，傳空字串可清除。`[n]` 對應逐字稿，`[筆記 n]` 對應筆記原始行號，`[圖片 n]` 對應筆記第 n 張附件的辨識文字。摘要和重點可引用補充資料，決策與待辦仍須有逐字稿依據。 |
+| `images[]` | 共享 Base64 圖片 `{id, field: summary｜notes, mime, data, description?}`。辨識完成後，摘要只讀取筆記附件的 `description`，不傳圖片本體。摘要 run 的 `sources` 保存筆記行、圖片 ID 與辨識文字，來源變更會標記摘要過期。 |
 | `scheduledAt`, `location`, `brief`, `tags` | 使用者設定的會議時間（`YYYY-MM-DDTHH:mm`，本機時間）、地點、一句話摘要、標籤；由 `cleanMeta()` 驗證，格式不對就存成空值 |
 | `ownerId`, `access`, `grants[]` | 擁有者、其他登入者的權限（private／view／comment／edit）、分享連結授權 `{userId, perm, token}` |
 | `comments[]` | `{id, userId, name, text, seg, createdAt}` |
