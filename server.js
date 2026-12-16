@@ -1792,21 +1792,40 @@ async function generateMeetingDiagram(id, user, meeting, body) {
       MEETING_DIAGRAM_PROMPT,
       JSON.stringify({ title: meeting.title, ...(turnId ? { question, reviewAnswer: source } : { summary: source }) }),
     ].join('\n\n');
-    let png, base64;
+    const url = `${MAGPIE_IMAGE_BASE}/images/generations`, method = 'POST';
+    const headers = { Authorization: 'Bearer magpie', 'Content-Type': 'application/json' };
+    const params = { model: 'codex/gpt-image-2.6-flare', n: 1, size: '1536x1024', output_format: 'png' };
+    const requestId = randomUUID(), started = Date.now();
+    // Upstream errors can echo the prompt, including private review text.
+    console.info('[image] request', JSON.stringify({ requestId, method, url, source: turnId ? 'review' : 'summary',
+      headers: { Authorization: '[redacted]', 'Content-Type': headers['Content-Type'] },
+      body: { ...params, prompt: '[redacted]' }, promptChars: prompt.length }));
+    let png, base64, status = null, stage = 'network';
     try {
-      const upstream = await fetch(`${MAGPIE_IMAGE_BASE}/images/generations`, {
-        method: 'POST', signal: AbortSignal.timeout(240_000), redirect: 'error',
-        headers: { Authorization: 'Bearer magpie', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: 'codex/gpt-image-2.6-flare', prompt, n: 1, size: '1536x1024', output_format: 'png' }),
+      const upstream = await fetch(url, {
+        method, headers, body: JSON.stringify({ ...params, prompt }), signal: AbortSignal.timeout(240_000), redirect: 'error',
       });
-      if (!upstream.ok) { await upstream.body?.cancel(); throw new Error('Magpie image generation failed'); }
-      const data = (await upstream.json()).data?.[0]?.b64_json;
+      status = upstream.status;
+      if (!upstream.ok) {
+        stage = 'http';
+        await upstream.body?.cancel();
+        throw new Error('Magpie image generation failed');
+      }
+      stage = 'invalid_json';
+      const data = (await upstream.json())?.data?.[0]?.b64_json;
+      stage = 'invalid_png';
       if (typeof data !== 'string' || data.length > DIAGRAM_MAX_BASE64) throw new Error('Invalid PNG response');
       png = Buffer.from(data, 'base64');
       base64 = png.toString('base64');
       if (!hasPngHeader(png) || (data !== base64 && data !== base64.replace(/=+$/, ''))) throw new Error('Invalid PNG response');
+      console.info('[image] response', JSON.stringify({ requestId, status, ms: Date.now() - started, bytes: png.length }));
     } catch (error) {
-      if (error.name === 'TimeoutError') throw fail(504, 'Magpie 圖片生成逾時，請稍後重試');
+      const timeout = error.name === 'TimeoutError';
+      const code = error.cause?.code;
+      console.error('[image] failed', JSON.stringify({ requestId, status, ms: Date.now() - started,
+        error: timeout ? 'timeout' : stage, apiStatus: timeout ? 504 : 502,
+        ...(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(code) && { code }) }));
+      if (timeout) throw fail(504, 'Magpie 圖片生成逾時，請稍後重試');
       throw fail(502, 'Magpie 無法產生會議圖，請確認 Magpie 已啟動且圖片模型可以使用');
     }
     const checkSummary = cur => need(summaryDiagramHash(cur) === sourceHash, 409, '會議標題或摘要已更新，請重新產生會議圖');

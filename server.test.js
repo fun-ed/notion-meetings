@@ -1618,7 +1618,7 @@ test('private review prompts and per-user meeting threads stay isolated and grou
   }
 });
 
-test('meeting diagrams persist validated PNGs within the source ACL and keep the PNG response', async () => {
+test('meeting diagrams persist validated PNGs within the source ACL and keep the PNG response', async t => {
   const viewer = client();
   await admin(`${api}/admin/settings`, json('PUT', { registration: true }));
   const { user } = await (await viewer(`${api}/auth/register`, json('POST', { username: 'diagram-viewer', password: 'password1' }))).json();
@@ -1633,13 +1633,17 @@ test('meeting diagrams persist validated PNGs within the source ACL and keep the
   const prevBase = process.env.OPENAI_BASE_URL, originalFetch = globalThis.fetch;
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xW0cAAAAASUVORK5CYII=';
   const calls = [];
-  let image = data, duringGeneration;
+  const logs = [];
+  for (const level of ['info', 'error']) t.mock.method(console, level, (event, value) => {
+    if (event.startsWith('[image]')) logs.push({ event, level, ...JSON.parse(value) });
+  });
+  let image = data, duringGeneration, upstream;
   globalThis.fetch = async (url, opts) => {
     if (String(url).startsWith(`http://127.0.0.1:${server.address().port}/`)) return originalFetch(url, opts);
     assert.equal(url, 'http://127.0.0.1:3425/v1/images/generations');
     calls.push(JSON.parse(opts.body));
     await duringGeneration?.();
-    return { ok: true, json: async () => ({ data: [{ b64_json: image }] }) };
+    return upstream ?? { ok: true, status: 200, json: async () => ({ data: [{ b64_json: image }] }) };
   };
   try {
     process.env.OPENAI_BASE_URL = 'https://litellm.example/v1';
@@ -1674,6 +1678,16 @@ test('meeting diagrams persist validated PNGs within the source ACL and keep the
       if (saved === '0') assert.equal(localMeeting(m.id).summaryDiagram, undefined);
     }
     assert.doesNotMatch(calls[0].prompt, /PRIVATE_DIAGRAM_ANSWER/);
+    const [request, response] = logs;
+    assert.equal(request.event, '[image] request');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.headers.Authorization, '[redacted]');
+    assert.deepEqual(request.body, { ...calls[0], prompt: '[redacted]' });
+    assert.equal(request.promptChars, calls[0].prompt.length);
+    assert.equal(response.requestId, request.requestId);
+    assert.equal(response.status, 200);
+    assert.equal(response.bytes, Buffer.from(data, 'base64').length);
+    assert.equal(logs[2].source, 'review');
     const reopened = await read(viewer, reviewUrl);
     const { diagram, ...originalTurn } = reopened.messages[0];
     assert.equal(diagram.data, data);
@@ -1688,6 +1702,27 @@ test('meeting diagrams persist validated PNGs within the source ACL and keep the
       assert.equal((await admin(route, json('POST', {}))).status, 502);
       assert.equal((await read(viewer, meetingUrl)).summaryDiagram, data);
     }
+    assert.equal(logs.at(-1).error, 'invalid_png');
+    for (const [failure, status, error] of [
+      [new Response('PRIVATE_ERROR', { status: 429 }), 429, 'http'],
+      [new Response('PRIVATE_ERROR'), 200, 'invalid_json'],
+      [new TypeError('PRIVATE_ERROR', { cause: { code: 'ECONNREFUSED' } }), null, 'network'],
+      [new DOMException('PRIVATE_ERROR', 'TimeoutError'), null, 'timeout'],
+    ]) {
+      upstream = failure;
+      duringGeneration = () => { if (failure instanceof Error) throw failure; };
+      const result = await admin(route, json('POST', {}));
+      const failed = logs.at(-1);
+      assert.equal(failed.level, 'error');
+      assert.equal(failed.requestId, logs.at(-2).requestId);
+      assert.equal(failed.status, status);
+      assert.equal(failed.error, error);
+      assert.equal(failed.apiStatus, result.status);
+      assert.equal(result.status, error === 'timeout' ? 504 : 502);
+      if (error === 'network') assert.equal(failed.code, 'ECONNREFUSED');
+    }
+    assert.doesNotMatch(JSON.stringify(logs), /PRIVATE_|PUBLIC_DIAGRAM|DIAGRAM_QUESTION|Diagram fixture|Bearer|iVBORw0KGgo/);
+    upstream = duringGeneration = undefined;
     const otherTurnId = '22345678-aaaa-bbbb-cccc-123456789abc';
     const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
     const turns = disk.users[user.id].meetings[m.id];
