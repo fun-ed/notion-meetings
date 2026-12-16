@@ -2,6 +2,21 @@
 
 Dates use Taiwan time (GMT+8). See [design decisions](docs/decisions.md) and [evaluation reports](docs/research/) for details.
 
+## 0.17.0 (2026-12-16, GMT+8)
+
+### Meeting diagram diagnostics
+
+- Match each Magpie image generation request to its result in the server terminal using `requestId`. Requests include the method, endpoint, source, redacted headers, model, image settings and prompt length. Successful responses report HTTP status, elapsed time and PNG byte count.
+- Distinguish HTTP failures, network errors, timeouts, invalid JSON and invalid PNGs. The logs separate the upstream HTTP status from the status returned to the browser. They omit credentials, prompt text, image data and raw error messages.
+- Added the Software Factory workflow, proposed intake settings and design review to the project documentation.
+
+### Verification
+
+- All 267 tests passed. Mocked image requests covered success, HTTP 429, connection failure, timeout, malformed JSON, invalid PNGs and log redaction. No live image generation was performed.
+- The macOS arm64 executable passed startup and embedded UI checks. Synthetic audio tests recognized 45 of 45 terms on clean audio and 42 of 45 on noisy audio. The noisy run missed `node group`, `OAuth` and `CodeRabbit`.
+- Checked the sidebar version, light and dark themes and viewer restrictions. Verified the architecture and SHA-256 checksum of all five executables. Only macOS arm64 was run locally.
+- Phase 4.1 remains pending for real recordings, human listening checks and live Notion export.
+
 ## 0.16.0 (2026-12-16, GMT+8)
 
 ### Meeting scope and summaries
